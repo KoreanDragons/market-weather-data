@@ -60,6 +60,21 @@ export function marketOpenMs(day: Day): number {
   return kstTimeMs(day, 9);
 }
 
+/** 그 날짜 이전(포함)의 마지막 평일 */
+export function lastWeekdayOnOrBefore(day: Day): Day {
+  let cursor = day;
+  while (isWeekend(cursor)) cursor = addDays(cursor, -1);
+  return cursor;
+}
+
+/**
+ * 그 장의 예보가 올라올 것으로 보는 시각. 개장 전 마지막 미국 세션이 끝난 다음 날 아침 6시 40분이다.
+ * 화요일~금요일 장은 그날 아침, 월요일 장은 토요일 아침이다.
+ */
+export function forecastDueMs(target: Day): number {
+  return kstTimeMs(addDays(lastWeekdayOnOrBefore(addDays(target, -1)), 1), 6, 40);
+}
+
 /** '12월 9일 수요일' */
 export function dayLabel(day: Day): string {
   const [, m, d] = day.split('-').map(Number);

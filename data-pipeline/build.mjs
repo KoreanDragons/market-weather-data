@@ -1,7 +1,7 @@
 // 데이터 파일을 만든다: node data-pipeline/build.mjs --out <폴더> [--now <ISO 시각>] [--sample]
 // <폴더>/history.json(지난 예보 기록)을 읽고, 야후 일봉을 받아 계산한 뒤
-// <폴더>/today.json 과 history.json 을 쓴다. 아침(06:15~09:00 KST)에 돌리면 예보가 생기고,
-// 장 마감 뒤(16:00 KST~)에 돌리면 결과가 붙는다. 그 밖의 시각에는 바뀌는 것이 없다.
+// <폴더>/today.json 과 history.json 을 쓴다. 미국장이 끝난 아침(06:15 KST~개장 전)에 돌리면 예보가 생기고,
+// 장 마감 뒤(16:00 KST~)에 돌리면 결과가 붙고 "다음 장"이 그다음 거래일로 넘어간다.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -54,6 +54,7 @@ const forecast = today.forecast;
 console.log(
   [
     `만든 시각 ${today.generatedAt}`,
+    `다음 장 ${today.next?.targetDate}`,
     forecast ? `예보 대상 ${forecast.targetDate} · ${forecast.kospi.level} · ${forecast.kospi.dir ?? '없음'}` : '예보 없음',
     `결과 ${today.results.length}일 · 누적 ${today.record.hit}/${today.record.n}`,
     `지난 10년 ${today.backtest.hit}/${today.backtest.n}`,

@@ -51,11 +51,24 @@ export interface Forecast {
 
 export interface DayResult {
   date: Day;
-  /** 예보를 냈지만 장이 서지 않은 날 */
+  /** 장이 서지 않은 날(찍은 것은 버린다) */
   void: boolean;
   items: Record<string, { dir: Outcome; ret: number }>;
-  /** 그날 아침 코스피 예보의 방향 */
+  /** 그날 코스피 예보의 방향. 예보를 올리지 못한 날은 null */
   forecastDir: Dir | null;
+}
+
+/** 찍을 수 있는 항목의 이름. 예보가 아직 없어도 찍을 수 있게 따로 싣는다 */
+export interface ItemName {
+  id: string;
+  name: string;
+  pairName: string;
+}
+
+/** 다음에 열릴(또는 지금 열려 있는) 장. 결과가 올라오면 그다음 거래일로 넘어간다 */
+export interface NextDay {
+  targetDate: Day;
+  items: ItemName[];
 }
 
 export interface DayData {
@@ -63,7 +76,10 @@ export interface DayData {
   /** 개발용 견본이면 true. 화면에 견본이라고 밝힌다 */
   sample: boolean;
   generatedAt: string;
+  /** 가장 최근에 낸 예보. next 와 날짜가 같으면 그 장의 예보이고, 다르면 지난 장의 것이다 */
   forecast: Forecast | null;
+  /** 예전 형식의 파일에는 없다(null) */
+  next: NextDay | null;
   /** 날짜 오름차순 */
   results: DayResult[];
   /** 출시 뒤 코스피 예보의 누적 성적 */
@@ -166,6 +182,18 @@ function parseForecast(value: unknown): Forecast | null {
   return { targetDate: value.targetDate, madeAt: value.madeAt, kospi, items };
 }
 
+function parseNext(value: unknown): NextDay | null {
+  if (!isObject(value) || !isDay(value.targetDate) || !Array.isArray(value.items) || value.items.length > 12) return null;
+  const items: ItemName[] = [];
+  const seen = new Set<string>();
+  for (const raw of value.items) {
+    if (!isObject(raw) || !isId(raw.id) || raw.id === KOSPI_ID || seen.has(raw.id) || !isName(raw.name) || !isName(raw.pairName)) return null;
+    seen.add(raw.id);
+    items.push({ id: raw.id, name: raw.name, pairName: raw.pairName });
+  }
+  return { targetDate: value.targetDate, items };
+}
+
 function parseResult(value: unknown): DayResult | null {
   if (!isObject(value) || !isDay(value.date) || !isObject(value.items) || !isDirOrNull(value.forecastDir)) return null;
   const items: DayResult['items'] = {};
@@ -182,6 +210,9 @@ export function parseData(value: unknown): DayData | null {
   if (!isObject(value) || value.v !== 1 || typeof value.generatedAt !== 'string') return null;
   const forecast = value.forecast === null ? null : parseForecast(value.forecast);
   if (value.forecast !== null && !forecast) return null;
+  const hasNext = value.next !== null && value.next !== undefined;
+  const next = hasNext ? parseNext(value.next) : null;
+  if (hasNext && !next) return null;
   if (!Array.isArray(value.results) || value.results.length > 400) return null;
   const results: DayResult[] = [];
   for (const raw of value.results) {
@@ -202,6 +233,7 @@ export function parseData(value: unknown): DayData | null {
     sample: value.sample === true,
     generatedAt: value.generatedAt,
     forecast,
+    next,
     results,
     record: { since: record.since as Day | null, ...recordTally },
     backtest: { ...backtestTally, baseUp: backtest.baseUp },
@@ -210,4 +242,12 @@ export function parseData(value: unknown): DayData | null {
 
 export function resultOf(data: DayData, date: Day): DayResult | null {
   return data.results.find((result) => result.date === date) ?? null;
+}
+
+/** 가장 최근에 끝난 장의 결과(무효인 날은 건너뛴다) */
+export function lastResult(data: DayData): DayResult | null {
+  for (let i = data.results.length - 1; i >= 0; i -= 1) {
+    if (!data.results[i].void && data.results[i].items[KOSPI_ID]) return data.results[i];
+  }
+  return null;
 }

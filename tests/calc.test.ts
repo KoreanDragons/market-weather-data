@@ -127,8 +127,12 @@ test('데이터 만들기: 아침에 예보, 같은 아침에 다시 돌려도 �
   const tooEarly = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 5, 0), holidays: NONE });
   assert.equal(tooEarly.today.forecast, null);
 
+  assert.equal(tooEarly.today.next?.targetDate, last); // 예보가 없어도 찍을 장은 알려 준다
+  assert.deepEqual(tooEarly.today.next?.items, [{ id: 'samsung', name: '삼성전자', pairName: '필라델피아 반도체' }]);
+
   const morning = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 6, 40), holidays: NONE });
   assert.equal(morning.today.forecast?.targetDate, last);
+  assert.equal(morning.today.next?.targetDate, last);
   assert.equal(morning.today.results.length, 0);
   assert.ok(parseData(JSON.parse(JSON.stringify(morning.today))));
   // 아침 예보는 전날까지의 봉만 썼다(오늘 봉을 미리 보지 않는다)
@@ -150,6 +154,39 @@ test('데이터 만들기: 아침에 예보, 같은 아침에 다시 돌려도 �
   assert.equal(evening.today.forecast?.targetDate, last);
   assert.deepEqual(evening.history.forecasts[last], morning.history.forecasts[last]);
   assert.ok(evening.today.results[0].items.samsung);
+  // 결과가 붙으면 다음 장으로 넘어간다
+  assert.equal(evening.today.next?.targetDate, nextTradingDay(last, NONE));
+  assert.ok(parseData(JSON.parse(JSON.stringify(evening.today))));
+});
+
+test('데이터 만들기: 예보를 못 낸 날도 결과는 싣는다(미리 찍은 것을 정산해야 한다)', () => {
+  const series = fakeSeries();
+  const last = series.kospi[series.kospi.length - 1].d;
+  const prev = series.kospi[series.kospi.length - 2].d;
+  // 전날 저녁에 처음 돌았고(다음 장 = last), 아침 실행이 모두 빠졌다
+  const night = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(prev, 20, 0), holidays: NONE });
+  assert.equal(night.today.next?.targetDate, last);
+  assert.equal(night.today.forecast, null);
+  const evening = step({ series, history: night.history, nowMs: kstTimeMs(last, 16, 30), holidays: NONE });
+  assert.equal(evening.today.forecast, null);
+  assert.equal(evening.today.results.length, 1);
+  assert.equal(evening.today.results[0].date, last);
+  assert.equal(evening.today.results[0].forecastDir, null);
+  assert.deepEqual(evening.today.record, { since: null, n: 0, hit: 0 });
+});
+
+test('데이터 만들기: 주말에는 토요일 아침에 월요일 예보가 나온다', () => {
+  const series = fakeSeries();
+  const friday = '2026-12-04';
+  const monday = '2026-12-07';
+  assert.ok(series.kospi.some((bar) => bar.d === friday));
+  const fridayNight = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(friday, 20, 0), holidays: NONE });
+  assert.equal(fridayNight.today.next?.targetDate, monday);
+  assert.equal(fridayNight.today.forecast, null);
+  const saturday = step({ series, history: fridayNight.history, nowMs: kstTimeMs('2026-12-05', 6, 40), holidays: NONE });
+  assert.equal(saturday.today.forecast?.targetDate, monday);
+  const mondayMorning = step({ series, history: saturday.history, nowMs: kstTimeMs(monday, 6, 40), holidays: NONE });
+  assert.deepEqual(mondayMorning.history.forecasts[monday], saturday.history.forecasts[monday]);
 });
 
 test('데이터 만들기: 개장 뒤에 처음 돌리면 그날 예보는 만들지 않는다', () => {
@@ -170,6 +207,23 @@ test('데이터 만들기: 예보를 냈는데 장이 서지 않으면 무효가
   assert.deepEqual(night.today.results, [{ date: holiday, void: true, items: {}, forecastDir: null }]);
   assert.deepEqual(night.today.record, { since: holiday, n: 0, hit: 0 });
   const next = nextTradingDay(holiday, NONE);
+  assert.equal(night.today.next?.targetDate, next);
   const nextMorning = step({ series, history: night.history, nowMs: kstTimeMs(next, 6, 40), holidays: NONE });
   assert.equal(nextMorning.today.forecast?.targetDate, next);
+});
+
+test('데이터 만들기: 예보 없이 지나간 휴장일도 건너뛰고, 봉이 늦게 들어오면 되살린다', () => {
+  const series = fakeSeries();
+  const last = series.kospi[series.kospi.length - 1].d;
+  const prev = series.kospi[series.kospi.length - 2].d;
+  const withoutLast: Series = { ...series, kospi: series.kospi.slice(0, -1), stocks: series.stocks.map((stock) => ({ ...stock, bars: stock.bars.slice(0, -1) })) };
+  // last 날의 봉이 18시까지 안 들어왔다: 휴장으로 보고 다음 날로 넘어간다
+  const night = step({ series: withoutLast, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 18, 5), holidays: NONE });
+  assert.deepEqual(night.history.voids, [last]);
+  assert.equal(night.today.next?.targetDate, nextTradingDay(last, NONE));
+  // 다음 실행에서 그날 봉이 들어와 있으면 무효를 푼다
+  const fixed = step({ series, history: { ...night.history, since: prev }, nowMs: kstTimeMs(last, 19, 0), holidays: NONE });
+  assert.deepEqual(fixed.history.voids, []);
+  assert.equal(fixed.today.results.at(-1)?.date, last);
+  assert.equal(fixed.today.results.at(-1)?.void, false);
 });

@@ -4,7 +4,7 @@
  */
 import { bucketOf, kospiCall, outcomeOf } from '../src/lib/forecast.ts';
 import type { Dir, Level, Outcome } from '../src/lib/forecast.ts';
-import { addDays, isWeekend, kstTimeMs, marketOpenMs } from '../src/lib/kst.ts';
+import { addDays, isWeekend, kstTimeMs, lastWeekdayOnOrBefore, marketOpenMs } from '../src/lib/kst.ts';
 import type { Day } from '../src/lib/kst.ts';
 import type { Bundle, RiskKey } from '../src/lib/regime.ts';
 
@@ -62,13 +62,6 @@ export function nextTradingDay(day: Day, holidays: ReadonlySet<Day>): Day {
   let next = addDays(day, 1);
   while (isWeekend(next) || holidays.has(next)) next = addDays(next, 1);
   return next;
-}
-
-/** 그 날짜 이전(포함)의 마지막 평일 */
-export function lastWeekdayOnOrBefore(day: Day): Day {
-  let cursor = day;
-  while (isWeekend(cursor)) cursor = addDays(cursor, -1);
-  return cursor;
 }
 
 /**
@@ -156,4 +149,5 @@ export function roundRet(ret: number | null): number | null {
   return ret === null || !Number.isFinite(ret) ? null : Math.round(ret * 1e5) / 1e5;
 }
 
+export { lastWeekdayOnOrBefore };
 export type { Dir };
