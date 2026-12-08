@@ -1,0 +1,61 @@
+# 장날씨 데이터 파일을 만들어 gh-pages 브랜치의 data/ 에 올린다.
+# 이 폴더(market-weather)를 GitHub 저장소의 루트로 올렸을 때 동작한다. 설정 순서는 data-pipeline/README.md.
+# 시각은 UTC 다. 한국 시간 = UTC + 9시간. 예약 실행은 수십 분 늦을 수 있어 여러 번 건다.
+# 같은 날 아침에 여러 번 돌아도 처음 만든 예보는 바뀌지 않는다(pipeline.ts 가 덮어쓰지 않는다).
+name: forecast
+
+on:
+  schedule:
+    - cron: '40 21 * * 0-4' # 06:40 KST 월~금: 예보
+    - cron: '10 22 * * 0-4' # 07:10 KST: 늦었거나 실패했을 때
+    - cron: '40 22 * * 0-4' # 07:40 KST
+    - cron: '35 7 * * 1-5' # 16:35 KST 월~금: 결과
+    - cron: '0 9 * * 1-5' # 18:00 KST: 종가가 늦게 잡혔을 때
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forecast
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 지난 데이터 받기
+        run: |
+          if git fetch --depth=1 origin gh-pages:gh-pages 2>/dev/null; then
+            git worktree add site gh-pages
+          else
+            git worktree add --orphan -b gh-pages site
+          fi
+          touch site/.nojekyll
+
+      - name: 테스트
+        run: node --test "tests/*.test.ts"
+
+      # 의존 패키지가 없어 npm install 을 하지 않는다. 실패하면 올리지 않고 끝나므로 앱은 지난 파일을 계속 본다
+      - name: 데이터 만들기
+        run: node data-pipeline/build.mjs --out site/data
+
+      - name: 올리기
+        working-directory: site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "바뀐 것이 없다"
+          else
+            git commit -m "data: $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push origin gh-pages
+          fi

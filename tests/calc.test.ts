@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { backtestKospi, canForecast, closeAsOf, finalBars, krBarFinalMs, nextTradingDay, overnightRet, pairStats, resultOn, usBarFinalMs } from '../data-pipeline/calc.ts';
+import type { Bar, UsSeries } from '../data-pipeline/calc.ts';
+import { EMPTY_HISTORY, step } from '../data-pipeline/pipeline.ts';
+import type { Series } from '../data-pipeline/pipeline.ts';
+import { parseData } from '../src/lib/data.ts';
+import { kstTimeMs } from '../src/lib/kst.ts';
+
+const NONE = new Set<string>();
+
+function bars(pairs: Array<[string, number]>): Bar[] {
+  return pairs.map(([d, c]) => ({ d, c }));
+}
+
+test('종가 찾기: 그 날짜까지의 마지막 종가', () => {
+  const series = bars([['2026-12-01', 10], ['2026-12-03', 12], ['2026-12-04', 13]]);
+  assert.equal(closeAsOf(series, '2026-11-30'), null);
+  assert.equal(closeAsOf(series, '2026-12-01'), 10);
+  assert.equal(closeAsOf(series, '2026-12-02'), 10);
+  assert.equal(closeAsOf(series, '2026-12-09'), 13);
+});
+
+test('간밤 등락: 직전 코스피 마감 뒤에 열린 미국 세션만 센다', () => {
+  // 화요일(12/8) 코스피 마감 뒤 → 미국 12/8 세션 → 수요일(12/9) 코스피
+  const us = bars([['2026-12-04', 100], ['2026-12-07', 100], ['2026-12-08', 102]]);
+  assert.ok(Math.abs(overnightRet(us, '2026-12-08', '2026-12-09')! - 0.02) < 1e-9);
+});
+
+test('간밤 등락: 주말을 끼면 금요일 미국 세션 하나, 한국 연휴 뒤에는 여러 날 치', () => {
+  const us = bars([['2026-12-10', 100], ['2026-12-11', 101], ['2026-12-14', 105], ['2026-12-15', 110]]);
+  // 금요일(12/11) 코스피 → 월요일(12/14) 코스피: 미국 12/11 세션
+  assert.ok(Math.abs(overnightRet(us, '2026-12-11', '2026-12-14')! - 0.01) < 1e-9);
+  // 금요일(12/11) 코스피 → 수요일(12/16) 코스피(한국만 이틀 쉼): 미국 12/11·14·15 세션
+  assert.ok(Math.abs(overnightRet(us, '2026-12-11', '2026-12-16')! - 0.1) < 1e-9);
+});
+
+test('간밤 등락: 미국이 쉰 날은 0', () => {
+  const us = bars([['2026-12-07', 100], ['2026-12-09', 103]]);
+  assert.equal(overnightRet(us, '2026-12-08', '2026-12-09'), 0);
+});
+
+test('덜 끝난 봉은 쓰지 않는다', () => {
+  const us = bars([['2026-12-07', 1], ['2026-12-08', 2]]);
+  assert.equal(finalBars(us, Date.UTC(2026, 11, 8, 21, 14), usBarFinalMs).length, 1);
+  assert.equal(finalBars(us, Date.UTC(2026, 11, 8, 21, 15), usBarFinalMs).length, 2);
+  const kr = bars([['2026-12-08', 1], ['2026-12-09', 2]]);
+  assert.equal(finalBars(kr, kstTimeMs('2026-12-09', 15, 59), krBarFinalMs).length, 1);
+  assert.equal(finalBars(kr, kstTimeMs('2026-12-09', 16, 0), krBarFinalMs).length, 2);
+});
+
+test('다음 거래일: 주말과 휴장일을 건너뛴다', () => {
+  assert.equal(nextTradingDay('2026-12-11', NONE), '2026-12-14');
+  assert.equal(nextTradingDay('2026-12-24', new Set(['2026-12-25'])), '2026-12-28');
+  assert.equal(nextTradingDay('2026-12-30', new Set(['2026-12-31', '2027-01-01'])), '2027-01-04');
+});
+
+test('예보를 만들어도 되는 때: 미국장 확정 뒤부터 개장 전까지', () => {
+  assert.equal(canForecast('2026-12-09', kstTimeMs('2026-12-09', 6, 14)), false);
+  assert.equal(canForecast('2026-12-09', kstTimeMs('2026-12-09', 6, 15)), true);
+  assert.equal(canForecast('2026-12-09', kstTimeMs('2026-12-09', 8, 59)), true);
+  assert.equal(canForecast('2026-12-09', kstTimeMs('2026-12-09', 9, 0)), false);
+  // 월요일 장은 토요일 아침(금요일 미국장 확정 뒤)부터
+  assert.equal(canForecast('2026-12-14', kstTimeMs('2026-12-12', 6, 0)), false);
+  assert.equal(canForecast('2026-12-14', kstTimeMs('2026-12-12', 6, 15)), true);
+});
+
+test('그날 결과: 직전 봉 대비', () => {
+  const series = bars([['2026-12-08', 100], ['2026-12-09', 101], ['2026-12-10', 101]]);
+  assert.deepEqual(resultOn(series, '2026-12-09'), { dir: 'up', ret: 0.01 });
+  assert.deepEqual(resultOn(series, '2026-12-10'), { dir: 'flat', ret: 0 });
+  assert.equal(resultOn(series, '2026-12-08'), null);
+  assert.equal(resultOn(series, '2026-12-11'), null);
+});
+
+/** 평일 30일 치 가짜 일봉. 미국이 오르면 다음 날 한국도 오르게 만든다 */
+function fakeSeries(): Series {
+  const days: string[] = [];
+  let cursor = '2026-10-26';
+  while (days.length < 33) {
+    const next = nextTradingDay(cursor, NONE);
+    days.push(next);
+    cursor = next;
+  }
+  const us: Bar[] = [];
+  const kr: Bar[] = [];
+  let u = 100;
+  let k = 1000;
+  days.forEach((d, i) => {
+    const up = i % 3 !== 0;
+    // 한국 d 일의 방향은 미국 d-1 세션(직전 인덱스)의 방향을 따른다
+    const prevUp = (i - 1) % 3 !== 0;
+    u *= up ? 1.015 : 0.985;
+    k *= i === 0 ? 1 : prevUp ? 1.01 : 0.99;
+    us.push({ d, c: u });
+    kr.push({ d, c: k });
+  });
+  const flat = days.map((d) => ({ d, c: 50 }));
+  const usSeries: UsSeries = { ewy: us, oil: flat, vix: flat, dxy: flat, semi: us };
+  return {
+    kospi: kr,
+    us: usSeries,
+    nasdaq: us,
+    stocks: [{ id: 'samsung', name: '삼성전자', pairName: '필라델피아 반도체', bars: kr, pair: us }],
+  };
+}
+
+test('지난 성적: 미국 방향을 따라가는 가짜 장에서는 전부 맞힌다', () => {
+  const series = fakeSeries();
+  const backtest = backtestKospi(series.kospi, series.us);
+  // 첫 날은 직전 봉이 없고, 둘째 날은 그 전 미국 봉이 없어 예보가 없다
+  assert.equal(backtest.n, series.kospi.length - 2);
+  assert.equal(backtest.hit, backtest.n);
+  assert.equal(backtest.byLevel.sunny.n + backtest.byLevel.rain.n, backtest.n);
+  const stats = pairStats(series.stocks[0].bars, series.stocks[0].pair);
+  assert.equal(stats[4].up, stats[4].n); // 짝이 1~2% 오른 다음 날은 늘 올랐다
+  assert.equal(stats[1].up, 0);
+});
+
+test('데이터 만들기: 아침에 예보, 같은 아침에 다시 돌려도 그대로, 마감 뒤에 결과', () => {
+  const series = fakeSeries();
+  const last = series.kospi[series.kospi.length - 1].d;
+  const prev = series.kospi[series.kospi.length - 2].d;
+
+  // 미국장이 확정되기 전에는 예보가 없다
+  const tooEarly = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 5, 0), holidays: NONE });
+  assert.equal(tooEarly.today.forecast, null);
+
+  const morning = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 6, 40), holidays: NONE });
+  assert.equal(morning.today.forecast?.targetDate, last);
+  assert.equal(morning.today.results.length, 0);
+  assert.ok(parseData(JSON.parse(JSON.stringify(morning.today))));
+  // 아침 예보는 전날까지의 봉만 썼다(오늘 봉을 미리 보지 않는다)
+  const prevClose = series.kospi.find((bar) => bar.d === prev)!.c;
+  const lastClose = series.kospi.find((bar) => bar.d === last)!.c;
+  assert.equal(morning.today.forecast?.kospi.dir, lastClose > prevClose ? 'up' : 'down');
+
+  const again = step({ series, history: morning.history, nowMs: kstTimeMs(last, 8, 30), holidays: NONE });
+  assert.deepEqual(again.history.forecasts[last], morning.history.forecasts[last]);
+
+  // 장중에는 결과가 없다
+  const midday = step({ series, history: again.history, nowMs: kstTimeMs(last, 13, 0), holidays: NONE });
+  assert.equal(midday.today.results.length, 0);
+
+  const evening = step({ series, history: midday.history, nowMs: kstTimeMs(last, 16, 30), holidays: NONE });
+  assert.equal(evening.today.results.length, 1);
+  assert.equal(evening.today.results[0].date, last);
+  assert.deepEqual(evening.today.record, { since: last, n: 1, hit: 1 });
+  assert.equal(evening.today.forecast?.targetDate, last);
+  assert.deepEqual(evening.history.forecasts[last], morning.history.forecasts[last]);
+  assert.ok(evening.today.results[0].items.samsung);
+});
+
+test('데이터 만들기: 개장 뒤에 처음 돌리면 그날 예보는 만들지 않는다', () => {
+  const series = fakeSeries();
+  const last = series.kospi[series.kospi.length - 1].d;
+  const late = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(last, 9, 30), holidays: NONE });
+  assert.equal(late.today.forecast, null);
+});
+
+test('데이터 만들기: 예보를 냈는데 장이 서지 않으면 무효가 되고 다음 거래일로 넘어간다', () => {
+  const series = fakeSeries();
+  const last = series.kospi[series.kospi.length - 1].d;
+  const holiday = nextTradingDay(last, NONE); // 휴장 목록에 없는 휴장일
+  const morning = step({ series, history: EMPTY_HISTORY, nowMs: kstTimeMs(holiday, 6, 40), holidays: NONE });
+  assert.equal(morning.today.forecast?.targetDate, holiday);
+  const night = step({ series, history: morning.history, nowMs: kstTimeMs(holiday, 18, 0), holidays: NONE });
+  assert.deepEqual(night.history.voids, [holiday]);
+  assert.deepEqual(night.today.results, [{ date: holiday, void: true, items: {}, forecastDir: null }]);
+  assert.deepEqual(night.today.record, { since: holiday, n: 0, hit: 0 });
+  const next = nextTradingDay(holiday, NONE);
+  const nextMorning = step({ series, history: night.history, nowMs: kstTimeMs(next, 6, 40), holidays: NONE });
+  assert.equal(nextMorning.today.forecast?.targetDate, next);
+});

@@ -1,0 +1,7 @@
+[
+  { "id": "samsung", "name": "삼성전자", "symbol": "005930.KS", "pairName": "필라델피아 반도체", "pairSymbol": "^SOX" },
+  { "id": "hynix", "name": "SK하이닉스", "symbol": "000660.KS", "pairName": "마이크론", "pairSymbol": "MU" },
+  { "id": "naver", "name": "NAVER", "symbol": "035420.KS", "pairName": "나스닥", "pairSymbol": "^IXIC" },
+  { "id": "kakao", "name": "카카오", "symbol": "035720.KS", "pairName": "나스닥", "pairSymbol": "^IXIC" },
+  { "id": "lges", "name": "LG에너지솔루션", "symbol": "373220.KS", "pairName": "테슬라", "pairSymbol": "TSLA" }
+]

@@ -1,0 +1,9 @@
+{
+  "name": "market-weather-data",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\"",
+    "data": "node data-pipeline/build.mjs"
+  }
+}
