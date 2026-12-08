@@ -14,6 +14,10 @@ export interface Indicator {
   id: string;
   name: string;
   ret: number | null;
+  /** 이 지표가 던진 표. 표가 없는 지표(참고용, 값 없음, 예전 형식)는 null */
+  vote: Dir | null;
+  /** 지난 10년 이 지표가 표를 던진 n일 가운데 코스피가 그 표대로 간 hit일 */
+  stat: Tally | null;
 }
 
 export interface Tally {
@@ -24,7 +28,12 @@ export interface Tally {
 export interface KospiForecast {
   dir: Dir | null;
   level: Level;
+  /** 표를 던지는 지표 */
   indicators: Indicator[];
+  /** 표 없이 참고로 보여 주는 지표. 예전 형식에는 없다(빈 목록) */
+  refs: Indicator[];
+  /** 오름·내림 표의 수. 예전 형식(한국 ETF 하나로 정하던 때)에는 없다(null) */
+  votes: { up: number; down: number } | null;
   flags: Array<{ id: string; label: string }>;
   riskScore: number;
   riskMode: RiskMode;
@@ -85,7 +94,7 @@ export interface DayData {
   /** 출시 뒤 코스피 예보의 누적 성적 */
   record: { since: Day | null; n: number; hit: number };
   /** 지난 10년에 같은 규칙을 적용한 성적. baseUp 은 그 기간에 코스피가 오른 날 수 */
-  backtest: { n: number; hit: number; baseUp: number };
+  backtest: { n: number; hit: number; baseUp: number; levels: Partial<Record<Level, Tally>> | null };
 }
 
 const RISK_MODES: readonly string[] = ['normal', 'cautious', 'risk_off', 'panic'];
@@ -123,18 +132,35 @@ function parseTally(value: unknown): Tally | null {
   return { n: value.n, hit: value.hit };
 }
 
+function parseIndicators(value: unknown): Indicator[] | null {
+  if (!Array.isArray(value) || value.length > 12) return null;
+  const parsed: Indicator[] = [];
+  for (const item of value) {
+    if (!isObject(item) || !isId(item.id) || !isName(item.name) || !isRetOrNull(item.ret)) return null;
+    const vote = item.vote === undefined ? null : item.vote;
+    if (!isDirOrNull(vote)) return null;
+    const stat = item.stat === null || item.stat === undefined ? null : parseTally(item.stat);
+    if (item.stat !== null && item.stat !== undefined && !stat) return null;
+    parsed.push({ id: item.id, name: item.name, ret: item.ret, vote, stat });
+  }
+  return parsed;
+}
+
 function parseKospi(value: unknown): KospiForecast | null {
   if (!isObject(value)) return null;
-  const { dir, level, indicators, flags, riskScore, riskMode, levelStat } = value;
+  const { dir, level, indicators, refs, votes, flags, riskScore, riskMode, levelStat } = value;
   if (!isDirOrNull(dir) || typeof level !== 'string' || !LEVELS.includes(level as Level)) return null;
   if ((dir === null) !== (level === 'none')) return null;
-  if (!Array.isArray(indicators) || indicators.length > 12 || !Array.isArray(flags) || flags.length > 12) return null;
+  if (!Array.isArray(flags) || flags.length > 12) return null;
   if (typeof riskScore !== 'number' || !Number.isFinite(riskScore)) return null;
   if (typeof riskMode !== 'string' || !RISK_MODES.includes(riskMode)) return null;
-  const parsedIndicators: Indicator[] = [];
-  for (const item of indicators) {
-    if (!isObject(item) || !isId(item.id) || !isName(item.name) || !isRetOrNull(item.ret)) return null;
-    parsedIndicators.push({ id: item.id, name: item.name, ret: item.ret });
+  const parsedIndicators = parseIndicators(indicators);
+  const parsedRefs = refs === undefined ? [] : parseIndicators(refs);
+  if (!parsedIndicators || !parsedRefs) return null;
+  let parsedVotes: KospiForecast['votes'] = null;
+  if (votes !== undefined && votes !== null) {
+    if (!isObject(votes) || !isCount(votes.up) || !isCount(votes.down) || votes.up + votes.down > 12) return null;
+    parsedVotes = { up: votes.up, down: votes.down };
   }
   const parsedFlags: Array<{ id: string; label: string }> = [];
   for (const item of flags) {
@@ -147,6 +173,8 @@ function parseKospi(value: unknown): KospiForecast | null {
     dir,
     level: level as Level,
     indicators: parsedIndicators,
+    refs: parsedRefs,
+    votes: parsedVotes,
     flags: parsedFlags,
     riskScore,
     riskMode: riskMode as RiskMode,
@@ -228,6 +256,16 @@ export function parseData(value: unknown): DayData | null {
   if (!recordTally || !isObject(backtest) || !isCount(backtest.baseUp)) return null;
   const backtestTally = parseTally(backtest);
   if (!backtestTally || backtest.baseUp > backtestTally.n) return null;
+  let levels: DayData['backtest']['levels'] = null;
+  if (backtest.levels !== undefined && backtest.levels !== null) {
+    if (!isObject(backtest.levels)) return null;
+    levels = {};
+    for (const [level, raw] of Object.entries(backtest.levels)) {
+      const tally = parseTally(raw);
+      if (!LEVELS.includes(level as Level) || !tally) return null;
+      levels[level as Level] = tally;
+    }
+  }
   return {
     v: 1,
     sample: value.sample === true,
@@ -236,7 +274,7 @@ export function parseData(value: unknown): DayData | null {
     next,
     results,
     record: { since: record.since as Day | null, ...recordTally },
-    backtest: { ...backtestTally, baseUp: backtest.baseUp },
+    backtest: { ...backtestTally, baseUp: backtest.baseUp, levels },
   };
 }
 

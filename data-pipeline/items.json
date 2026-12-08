@@ -3,5 +3,10 @@
   { "id": "hynix", "name": "SK하이닉스", "symbol": "000660.KS", "pairName": "마이크론", "pairSymbol": "MU" },
   { "id": "naver", "name": "NAVER", "symbol": "035420.KS", "pairName": "나스닥", "pairSymbol": "^IXIC" },
   { "id": "kakao", "name": "카카오", "symbol": "035720.KS", "pairName": "나스닥", "pairSymbol": "^IXIC" },
-  { "id": "lges", "name": "LG에너지솔루션", "symbol": "373220.KS", "pairName": "테슬라", "pairSymbol": "TSLA" }
+  { "id": "lges", "name": "LG에너지솔루션", "symbol": "373220.KS", "pairName": "테슬라", "pairSymbol": "TSLA" },
+  { "id": "kb", "name": "KB금융", "symbol": "105560.KS", "pairName": "미국 금융 ETF", "pairSymbol": "XLF" },
+  { "id": "shinhan", "name": "신한지주", "symbol": "055550.KS", "pairName": "미국 금융 ETF", "pairSymbol": "XLF" },
+  { "id": "posco", "name": "POSCO홀딩스", "symbol": "005490.KS", "pairName": "미국 상장 포스코", "pairSymbol": "PKX" },
+  { "id": "sdi", "name": "삼성SDI", "symbol": "006400.KS", "pairName": "리튬·배터리 ETF", "pairSymbol": "LIT" },
+  { "id": "samsungct", "name": "삼성물산", "symbol": "028260.KS", "pairName": "미국 상장 한국 ETF", "pairSymbol": "EWY" }
 ]

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { bucketOf, kospiCall, outcomeOf } from '../src/lib/forecast.ts';
+import { bucketOf, kospiCall, NO_OVERNIGHT, outcomeOf, tallyVotes, VOTERS } from '../src/lib/forecast.ts';
+import type { Overnight, VoterKey } from '../src/lib/forecast.ts';
 import { computeRegime } from '../src/lib/regime.ts';
 import type { Bundle } from '../src/lib/regime.ts';
 
@@ -39,22 +40,59 @@ test('위험 신호: 값이 없는 지표는 0점', () => {
   assert.equal(computeRegime({ ewy: null, oil: null, vix: null, dxy: null, semi: null }).score, 0);
 });
 
-test('코스피 예보: EWY 방향이 예보의 방향', () => {
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: 0.012 })), ['up', 'sunny']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: 0.01 })), ['up', 'sunny']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: 0.0099 })), ['up', 'partly']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: -0.0099 })), ['down', 'cloudy']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: -0.01 })), ['down', 'rain']);
+/** 표를 던지는 지표 가운데 앞의 ups 개는 오름 표, 그다음 downs 개는 내림 표, 나머지는 값이 없다 */
+function night(ups: number, downs: number, extra: Partial<Overnight> = {}): Overnight {
+  const overnight: Overnight = { ...NO_OVERNIGHT, oil: 0, dxy: 0, tnx: 0, gold: 0 };
+  // 변동성 지수는 맨 뒤에 있고, 내려야 오름 표다
+  const ids = VOTERS.map((def) => def.id as VoterKey);
+  ids.forEach((id, index) => {
+    const vote = index < ups ? 1 : index < ups + downs ? -1 : 0;
+    if (vote !== 0) overnight[id] = (id === 'vix' ? -vote : vote) * 0.004;
+  });
+  return { ...overnight, ...extra };
+}
+
+test('표: 오르면 오름 표, 변동성 지수는 거꾸로, 0%와 값 없음과 참고 지표는 표가 없다', () => {
+  assert.equal(VOTERS.length, 11);
+  assert.deepEqual(tallyVotes({ ...NO_OVERNIGHT, spx: 0.01, ndq: -0.01, vix: 0.05, dow: 0, oil: 0.05, gold: -0.05 }), { up: 1, down: 2 });
+  assert.deepEqual(tallyVotes({ ...NO_OVERNIGHT, vix: -0.05 }), { up: 1, down: 0 });
+});
+
+test('코스피 예보: 표가 많은 쪽이 방향이고, 80% 이상 몰리면 맑음·비', () => {
+  assert.deepEqual(pick(kospiCall(night(11, 0))), ['up', 'sunny']);
+  assert.deepEqual(pick(kospiCall(night(9, 2))), ['up', 'sunny']);
+  assert.deepEqual(pick(kospiCall(night(8, 3))), ['up', 'partly']);
+  assert.deepEqual(pick(kospiCall(night(6, 5))), ['up', 'partly']);
+  assert.deepEqual(pick(kospiCall(night(5, 6))), ['down', 'cloudy']);
+  assert.deepEqual(pick(kospiCall(night(3, 8))), ['down', 'cloudy']);
+  assert.deepEqual(pick(kospiCall(night(2, 9))), ['down', 'rain']);
+  assert.deepEqual(kospiCall(night(8, 3)).votes, { up: 8, down: 3 });
+});
+
+test('코스피 예보: 값이 빠진 지표는 빼고 센다', () => {
+  // 다섯 개만 표를 던졌고 넷이 오름: 80% 라 맑음
+  assert.deepEqual(pick(kospiCall(night(4, 1))), ['up', 'sunny']);
+  assert.deepEqual(pick(kospiCall(night(3, 2))), ['up', 'partly']);
+});
+
+test('코스피 예보: 표가 같으면 한국 ETF 를 따른다', () => {
+  // night(5, 5) 에서 한국 ETF(여섯째)는 내림 표다
+  assert.deepEqual(pick(kospiCall(night(5, 5))), ['down', 'cloudy']);
+  assert.deepEqual(pick(kospiCall(night(5, 5, { ewy: null, vix: -0.01 }))), ['up', 'partly']); // 5:4
+  // 한국 ETF 가 표를 못 던졌는데 동수면 예보가 없다
+  assert.deepEqual(pick(kospiCall(night(5, 5, { ewy: null, vix: 0.01 }))), [null, 'none']); // 5:5 (변동성 지수가 내림 표)
 });
 
 test('코스피 예보: 내림이고 위험 점수 −2.5 이하면 천둥', () => {
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: -0.02, oil: 0.03, vix: 0.2 })), ['down', 'storm']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: -0.02, oil: 0.03 })), ['down', 'rain']);
+  assert.deepEqual(pick(kospiCall(night(0, 11, { ewy: -0.02, oil: 0.03, vix: 0.2 }))), ['down', 'storm']);
+  assert.deepEqual(pick(kospiCall(night(0, 11, { ewy: -0.02, oil: 0.03 }))), ['down', 'rain']);
+  // 오름 쪽이면 위험 신호가 겹쳐도 천둥이 아니다
+  assert.deepEqual(pick(kospiCall(night(8, 3, { ewy: -0.02, oil: 0.03, vix: 0.2 }))).at(1), 'partly');
 });
 
-test('코스피 예보: EWY 가 0% 이거나 없으면 예보 없음', () => {
-  assert.deepEqual(pick(kospiCall(calm)), [null, 'none']);
-  assert.deepEqual(pick(kospiCall({ ...calm, ewy: null })), [null, 'none']);
+test('코스피 예보: 미국장이 쉬어 표가 하나도 없으면 예보 없음', () => {
+  assert.deepEqual(pick(kospiCall(night(0, 0))), [null, 'none']);
+  assert.deepEqual(pick(kospiCall({ ...NO_OVERNIGHT, spx: 0, ndq: 0, ewy: 0 })), [null, 'none']);
 });
 
 test('구간: 경계', () => {

@@ -7,7 +7,8 @@ import { backtestKospi, bundleFor, canForecast, finalBars, krBarFinalMs, nextTra
 import type { Bar, UsSeries } from './calc.ts';
 import { KOSPI_ID } from '../src/lib/data.ts';
 import type { DayData, DayResult, Forecast, StockItem } from '../src/lib/data.ts';
-import { bucketOf, kospiCall } from '../src/lib/forecast.ts';
+import { bucketOf, INDICATORS, kospiCall, voteOf } from '../src/lib/forecast.ts';
+import type { VoterKey } from '../src/lib/forecast.ts';
 import { kstTimeMs } from '../src/lib/kst.ts';
 import type { Day } from '../src/lib/kst.ts';
 
@@ -22,7 +23,6 @@ export interface StockSeries {
 export interface Series {
   kospi: readonly Bar[];
   us: UsSeries;
-  nasdaq: readonly Bar[];
   stocks: readonly StockSeries[];
 }
 
@@ -44,22 +44,12 @@ const MAX_SKIPPED_DAYS = 10;
 /** 데이터 파일에 싣는 결과의 최대 날 수 */
 export const RESULT_WINDOW = 60;
 
-const INDICATOR_NAMES = {
-  ewy: '미국 상장 한국 ETF',
-  semi: '필라델피아 반도체',
-  nasdaq: '나스닥',
-  vix: '변동성 지수(VIX)',
-  oil: '유가(WTI)',
-  dxy: '달러 지수',
-} as const;
-
 function finalSeries(series: Series, nowMs: number): Series {
   const us = (bars: readonly Bar[]) => finalBars(bars, nowMs, usBarFinalMs);
   const kr = (bars: readonly Bar[]) => finalBars(bars, nowMs, krBarFinalMs);
   return {
     kospi: kr(series.kospi),
-    us: { ewy: us(series.us.ewy), oil: us(series.us.oil), vix: us(series.us.vix), dxy: us(series.us.dxy), semi: us(series.us.semi) },
-    nasdaq: us(series.nasdaq),
+    us: Object.fromEntries(INDICATORS.map((def) => [def.id, us(series.us[def.id] ?? [])])) as UsSeries,
     stocks: series.stocks.map((stock) => ({ ...stock, bars: kr(stock.bars), pair: us(stock.pair) })),
   };
 }
@@ -121,14 +111,16 @@ export function step(input: StepInput): { history: History; today: DayData } {
       kospi: {
         dir: call.dir,
         level: call.level,
-        indicators: [
-          { id: 'ewy', name: INDICATOR_NAMES.ewy, ret: roundRet(bundle.ewy) },
-          { id: 'semi', name: INDICATOR_NAMES.semi, ret: roundRet(bundle.semi) },
-          { id: 'nasdaq', name: INDICATOR_NAMES.nasdaq, ret: roundRet(overnightRet(series.nasdaq, lastK, target)) },
-          { id: 'vix', name: INDICATOR_NAMES.vix, ret: roundRet(bundle.vix) },
-          { id: 'oil', name: INDICATOR_NAMES.oil, ret: roundRet(bundle.oil) },
-          { id: 'dxy', name: INDICATOR_NAMES.dxy, ret: roundRet(bundle.dxy) },
-        ],
+        // 표를 던지는 지표. 예전 판의 앱도 읽을 수 있게 12개를 넘기지 않는다
+        indicators: INDICATORS.filter((def) => def.voter).map((def) => ({
+          id: def.id,
+          name: def.name,
+          ret: roundRet(bundle[def.id]),
+          vote: voteOf(def, bundle[def.id]),
+          stat: backtest.voters[def.id as VoterKey],
+        })),
+        refs: INDICATORS.filter((def) => !def.voter).map((def) => ({ id: def.id, name: def.name, ret: roundRet(bundle[def.id]), vote: null, stat: null })),
+        votes: call.votes,
         flags: call.flags,
         riskScore: call.riskScore,
         riskMode: call.riskMode,
@@ -177,7 +169,12 @@ export function step(input: StepInput): { history: History; today: DayData } {
       next: { targetDate: target, items: series.stocks.map((stock) => ({ id: stock.id, name: stock.name, pairName: stock.pairName })) },
       results: results.slice(-RESULT_WINDOW),
       record: { since: dates[0] ?? null, n, hit },
-      backtest: { n: backtest.n, hit: backtest.hit, baseUp: backtest.baseUp },
+      backtest: {
+        n: backtest.n,
+        hit: backtest.hit,
+        baseUp: backtest.baseUp,
+        levels: { sunny: backtest.byLevel.sunny, partly: backtest.byLevel.partly, cloudy: backtest.byLevel.cloudy, rain: backtest.byLevel.rain, storm: backtest.byLevel.storm },
+      },
     },
   };
 }

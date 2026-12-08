@@ -97,11 +97,11 @@ function fakeSeries(): Series {
     kr.push({ d, c: k });
   });
   const flat = days.map((d) => ({ d, c: 50 }));
-  const usSeries: UsSeries = { ewy: us, oil: flat, vix: flat, dxy: flat, semi: us };
+  // 표를 던지는 지표 가운데 열 개가 같은 방향으로 움직이고, 변동성 지수와 참고 지표는 멈춰 있다
+  const usSeries: UsSeries = { spx: us, ndq: us, dow: us, rut: us, semi: us, ewy: us, eem: us, ewt: us, ewj: us, hyg: us, vix: flat, oil: flat, dxy: flat, tnx: flat, gold: flat };
   return {
     kospi: kr,
     us: usSeries,
-    nasdaq: us,
     stocks: [{ id: 'samsung', name: '삼성전자', pairName: '필라델피아 반도체', bars: kr, pair: us }],
   };
 }
@@ -113,6 +113,9 @@ test('지난 성적: 미국 방향을 따라가는 가짜 장에서는 전부 �
   assert.equal(backtest.n, series.kospi.length - 2);
   assert.equal(backtest.hit, backtest.n);
   assert.equal(backtest.byLevel.sunny.n + backtest.byLevel.rain.n, backtest.n);
+  // 지표 하나하나의 성적도 같이 센다. 멈춰 있던 변동성 지수는 표를 던진 날이 없다
+  assert.deepEqual(backtest.voters.spx, { n: backtest.n, hit: backtest.n });
+  assert.deepEqual(backtest.voters.vix, { n: 0, hit: 0 });
   const stats = pairStats(series.stocks[0].bars, series.stocks[0].pair);
   assert.equal(stats[4].up, stats[4].n); // 짝이 1~2% 오른 다음 날은 늘 올랐다
   assert.equal(stats[1].up, 0);
@@ -139,6 +142,18 @@ test('데이터 만들기: 아침에 예보, 같은 아침에 다시 돌려도 �
   const prevClose = series.kospi.find((bar) => bar.d === prev)!.c;
   const lastClose = series.kospi.find((bar) => bar.d === last)!.c;
   assert.equal(morning.today.forecast?.kospi.dir, lastClose > prevClose ? 'up' : 'down');
+  // 표를 던지는 지표 11개와 참고 지표 4개, 표의 수, 지표마다의 지난 성적이 실린다
+  const kospi = morning.today.forecast!.kospi;
+  assert.equal(kospi.indicators.length, 11);
+  assert.deepEqual(kospi.refs.map((ref) => ref.id), ['oil', 'dxy', 'tnx', 'gold']);
+  assert.equal(kospi.votes!.up + kospi.votes!.down, 10);
+  assert.equal(kospi.indicators.filter((indicator) => indicator.vote === kospi.dir).length, 10);
+  assert.equal(kospi.indicators.find((indicator) => indicator.id === 'vix')?.vote, null);
+  assert.ok(kospi.indicators.find((indicator) => indicator.id === 'spx')!.stat!.n > 0);
+  assert.ok(morning.today.backtest.levels?.sunny);
+  const parsed = parseData(JSON.parse(JSON.stringify(morning.today)))!;
+  assert.deepEqual(parsed.forecast?.kospi.votes, kospi.votes);
+  assert.equal(parsed.forecast?.kospi.indicators[0].vote, kospi.indicators[0].vote);
 
   const again = step({ series, history: morning.history, nowMs: kstTimeMs(last, 8, 30), holidays: NONE });
   assert.deepEqual(again.history.forecasts[last], morning.history.forecasts[last]);

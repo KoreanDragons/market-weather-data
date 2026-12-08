@@ -2,11 +2,10 @@
  * 데이터 파일을 만드는 계산. 네트워크와 파일을 모르는 순수 함수만 둔다(테스트는 tests/calc.test.ts).
  * 예보 규칙은 앱과 같은 파일(src/lib/forecast.ts)을 쓴다.
  */
-import { bucketOf, kospiCall, outcomeOf } from '../src/lib/forecast.ts';
-import type { Dir, Level, Outcome } from '../src/lib/forecast.ts';
+import { bucketOf, INDICATORS, kospiCall, outcomeOf, VOTERS, voteOf } from '../src/lib/forecast.ts';
+import type { Dir, IndicatorKey, Level, Outcome, Overnight, VoterKey } from '../src/lib/forecast.ts';
 import { addDays, isWeekend, kstTimeMs, lastWeekdayOnOrBefore, marketOpenMs } from '../src/lib/kst.ts';
 import type { Day } from '../src/lib/kst.ts';
-import type { Bundle, RiskKey } from '../src/lib/regime.ts';
 
 /** 일봉 하나. d 는 그 거래소의 현지 날짜, c 는 종가 */
 export interface Bar {
@@ -74,16 +73,13 @@ export function canForecast(target: Day, nowMs: number): boolean {
   return nowMs >= usBarFinalMs(lastWeekdayOnOrBefore(addDays(target, -1)));
 }
 
-export type UsSeries = Record<RiskKey, readonly Bar[]>;
+/** 지표마다의 미국 일봉. 받지 못한 지표는 빈 목록이다(그 지표는 표를 던지지 않는다) */
+export type UsSeries = Record<IndicatorKey, readonly Bar[]>;
 
-export function bundleFor(us: UsSeries, prev: Day, target: Day): Bundle {
-  return {
-    ewy: overnightRet(us.ewy, prev, target),
-    oil: overnightRet(us.oil, prev, target),
-    vix: overnightRet(us.vix, prev, target),
-    dxy: overnightRet(us.dxy, prev, target),
-    semi: overnightRet(us.semi, prev, target),
-  };
+export function bundleFor(us: UsSeries, prev: Day, target: Day): Overnight {
+  const overnight = {} as Overnight;
+  for (const def of INDICATORS) overnight[def.id] = overnightRet(us[def.id] ?? [], prev, target);
+  return overnight;
 }
 
 export interface Backtest {
@@ -92,6 +88,8 @@ export interface Backtest {
   /** 같은 날들 가운데 코스피가 오른 날 */
   baseUp: number;
   byLevel: Record<Level, { n: number; hit: number }>;
+  /** 표를 던지는 지표 하나하나의 성적: 표를 던진 n일 가운데 코스피가 그 표대로 간 hit일 */
+  voters: Record<VoterKey, { n: number; hit: number }>;
 }
 
 /** 같은 예보 규칙을 지난 코스피 거래일 전부에 적용한 성적. 예보가 없는 날과 보합인 날은 뺀다 */
@@ -104,13 +102,23 @@ export function backtestKospi(kospi: readonly Bar[], us: UsSeries): Backtest {
     storm: { n: 0, hit: 0 },
     none: { n: 0, hit: 0 },
   };
+  const voters = Object.fromEntries(VOTERS.map((def) => [def.id, { n: 0, hit: 0 }])) as Backtest['voters'];
   let n = 0;
   let hit = 0;
   let baseUp = 0;
   for (let i = 1; i < kospi.length; i += 1) {
-    const call = kospiCall(bundleFor(us, kospi[i - 1].d, kospi[i].d));
+    const overnight = bundleFor(us, kospi[i - 1].d, kospi[i].d);
+    const call = kospiCall(overnight);
     const actual = outcomeOf(kospi[i - 1].c, kospi[i].c);
-    if (call.dir === null || actual === 'flat') continue;
+    if (actual === 'flat') continue;
+    for (const def of VOTERS) {
+      const vote = voteOf(def, overnight[def.id]);
+      if (vote === null) continue;
+      const tally = voters[def.id as VoterKey];
+      tally.n += 1;
+      tally.hit += vote === actual ? 1 : 0;
+    }
+    if (call.dir === null) continue;
     const right = call.dir === actual;
     n += 1;
     hit += right ? 1 : 0;
@@ -118,7 +126,7 @@ export function backtestKospi(kospi: readonly Bar[], us: UsSeries): Backtest {
     byLevel[call.level].n += 1;
     byLevel[call.level].hit += right ? 1 : 0;
   }
-  return { n, hit, baseUp, byLevel };
+  return { n, hit, baseUp, byLevel, voters };
 }
 
 /** 종목 통계: 짝 지표의 간밤 등락 구간(6개)마다 그 다음 날 종목이 오른 날 수. 보합은 뺀다 */
