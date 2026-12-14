@@ -3,7 +3,7 @@ import type { Day } from './kst.ts';
 
 /**
  * 종목 데이터 파일의 모양. data-pipeline/stocks.mjs 가 만들고 앱이 받는다.
- * - stocks.json: 검색과 첫 화면에 쓰는 대형주 목록(코스피 시가총액 상위 200 + 코스닥 150)
+ * - stocks.json: 검색과 첫 화면에 쓰는 코스피·코스닥 전 종목 목록(주식만, 시가총액 큰 순)
  * - s/<종목코드>.json: 종목 하나의 상세
  * 등락은 모두 소수다(0.012 = +1.2%). 가격은 원, 시가총액은 억 원.
  */
@@ -80,13 +80,23 @@ export interface StockDetail {
   pbr: number | null;
   /** 배당수익률(%) 3.36 = 3.36% */
   div: number | null;
+  /** PER·PBR 을 계산한 재무의 기준('2026년 3분기'). 없으면 null */
+  basis: string | null;
   /** 1년 전 종가보다 등락 */
   y1: number | null;
   /** 최근 1년 종가(오래된 것부터) */
   chart: number[];
   /** 최근 거래일부터 거꾸로 */
   flows: Flow[];
+  /** 최근 공시(DART), 최근 것부터 */
+  disc: Notice[];
   pair: PairInfo | null;
+}
+
+/** 공시 하나: 보고서 이름과 접수일 */
+export interface Notice {
+  t: string;
+  d: Day;
 }
 
 export const MARKET_NAME: Record<Market, string> = { KS: '코스피', KQ: '코스닥' };
@@ -140,7 +150,7 @@ function parseRow(value: unknown, pairs: Record<string, string>): StockRow | nul
 export function parseStockList(value: unknown): StockList | null {
   if (!isObject(value) || value.v !== 1 || typeof value.generatedAt !== 'string' || !isDay(value.asOf)) return null;
   if (value.usDate !== null && !isDay(value.usDate)) return null;
-  if (!isObject(value.pairs) || !Array.isArray(value.list) || value.list.length > 1000) return null;
+  if (!isObject(value.pairs) || !Array.isArray(value.list) || value.list.length > 4000) return null;
   const pairs: Record<string, string> = {};
   for (const [id, name] of Object.entries(value.pairs)) {
     if (!isPairId(id) || !isName(name, 24)) return null;
@@ -178,6 +188,15 @@ function parsePair(value: unknown): PairInfo | null {
 export function parseStockDetail(value: unknown): StockDetail | null {
   if (!isObject(value) || value.v !== 1) return null;
   const { c, n, m, asOf, p, r, cap, rank, hi52, lo52, per, pbr, div, y1, chart, flows, pair } = value;
+  const basis = value.basis ?? null;
+  const disc = value.disc ?? [];
+  if (!(basis === null || isName(basis, 20))) return null;
+  if (!Array.isArray(disc) || disc.length > 10) return null;
+  const parsedDisc: Notice[] = [];
+  for (const raw of disc) {
+    if (!isObject(raw) || !isName(raw.t, 80) || !isDay(raw.d)) return null;
+    parsedDisc.push({ t: raw.t, d: raw.d });
+  }
   if (!isCode(c) || !isName(n) || !isMarket(m) || !isDay(asOf) || !isPositive(p) || !isRet(r) || !isPositive(cap)) return null;
   if (!(rank === null || (isCount(rank) && rank > 0))) return null;
   if (![hi52, lo52, per, pbr, div].every(isNumOrNull)) return null;
@@ -207,9 +226,11 @@ export function parseStockDetail(value: unknown): StockDetail | null {
     per: per as number | null,
     pbr: pbr as number | null,
     div: div as number | null,
+    basis: basis as string | null,
     y1: y1 as number | null,
     chart: chart as number[],
     flows: parsedFlows,
+    disc: parsedDisc,
     pair: parsedPair,
   };
 }

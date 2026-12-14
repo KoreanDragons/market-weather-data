@@ -1,0 +1,58 @@
+// 네이버 증권(공식 API 가 아닌 모바일 웹이 쓰는 주소)에서 시세를 받는다.
+// 시가총액 순위(전 종목 목록·종가), 종목 통합 정보(52주 범위·투자자별 순매수), 일봉(siseJson).
+import { listingRow, naverNumber, siseBars } from './stocks-calc.ts';
+
+const HEADERS = { 'User-Agent': 'Mozilla/5.0' };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchText(url) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.text();
+    } catch (error) {
+      lastError = error;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
+const fetchJson = async (url) => JSON.parse(await fetchText(url));
+
+/**
+ * 한 시장의 전 종목(주식만, ETF·ETN·리츠 제외). 시가총액 순.
+ * prevClose 는 등락률로 되돌린 전일 종가(일봉을 이어 붙여도 되는지 볼 때 쓴다).
+ */
+export async function fetchListing(category, market) {
+  const rows = [];
+  for (let page = 1; page <= 40; page += 1) {
+    const json = await fetchJson(`https://m.stock.naver.com/api/stocks/marketValue/${category}?page=${page}&pageSize=100`);
+    const stocks = Array.isArray(json?.stocks) ? json.stocks : [];
+    if (stocks.length === 0) break;
+    for (const raw of stocks) {
+      const row = listingRow(raw, market, rows.length + 1);
+      if (!row) continue;
+      const ratio = naverNumber(raw.fluctuationsRatio);
+      const prevClose = ratio !== null && ratio > -100 ? row.price / (1 + ratio / 100) : null;
+      rows.push({ row, tradedAt: raw.localTradedAt, prevClose });
+    }
+    if (stocks.length < 100) break;
+    await sleep(250);
+  }
+  return rows;
+}
+
+/** 종목 통합 정보 */
+export function fetchIntegration(code) {
+  return fetchJson(`https://m.stock.naver.com/api/stock/${code}/integration`);
+}
+
+/** 일봉 종가. from·to 는 'YYYYMMDD' */
+export async function fetchHistory(code, from, to) {
+  return siseBars(
+    await fetchText(`https://api.finance.naver.com/siseJson.naver?symbol=${code}&requestType=1&startTime=${from}&endTime=${to}&timeframe=day`),
+  );
+}

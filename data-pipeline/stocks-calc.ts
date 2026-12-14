@@ -8,6 +8,7 @@ import type { Day } from '../src/lib/kst.ts';
 import type { Flow, Market, PairInfo, StockDetail, StockRow } from '../src/lib/stocks.ts';
 import { closeAsOf, nextTradingDay, overnightRet, usBarFinalMs } from './calc.ts';
 import type { Bar } from './calc.ts';
+import type { Disclosure, Financials } from './dart-calc.ts';
 
 /**
  * 종목마다 견줘 볼 미국 지표 후보. 종목마다 최근 2년 동안 "간밤 등락"과 "다음 날 종목 등락"이
@@ -184,17 +185,14 @@ export function listingRow(raw: unknown, market: Market, rank: number): ListingR
   return { code, name: name.slice(0, 40), market, price, ret: Math.round(ratio * 100) / 10000, cap, rank };
 }
 
-/** 네이버 종목 통합 정보에서 쓸 값 */
+/** 네이버 종목 통합 정보에서 쓸 값(가격 쪽). 재무·배당은 DART 에서 따로 계산한다 */
 export interface Fundamentals {
   hi52: number | null;
   lo52: number | null;
-  per: number | null;
-  pbr: number | null;
-  div: number | null;
   flows: Flow[];
 }
 
-export const NO_FUNDAMENTALS: Fundamentals = { hi52: null, lo52: null, per: null, pbr: null, div: null, flows: [] };
+export const NO_FUNDAMENTALS: Fundamentals = { hi52: null, lo52: null, flows: [] };
 
 /** 네이버 종목 통합 정보(api/stock/<코드>/integration) 응답을 읽는다 */
 export function fundamentalsOf(raw: unknown): Fundamentals {
@@ -220,18 +218,19 @@ export function fundamentalsOf(raw: unknown): Fundamentals {
       if (d && f !== null && o !== null && i !== null) flows.push({ d, f, o, i });
     }
   }
-  const per = naverNumber(infos.get('per'));
-  const pbr = naverNumber(infos.get('pbr'));
-  return {
-    hi52: naverNumber(infos.get('highPriceOf52Weeks')),
-    lo52: naverNumber(infos.get('lowPriceOf52Weeks')),
-    // 적자 회사의 PER 은 뜻이 없어 싣지 않는다
-    per: per !== null && per > 0 ? per : null,
-    pbr: pbr !== null && pbr > 0 ? pbr : null,
-    div: naverNumber(infos.get('dividendYieldRatio')),
-    flows,
-  };
+  return { hi52: naverNumber(infos.get('highPriceOf52Weeks')), lo52: naverNumber(infos.get('lowPriceOf52Weeks')), flows };
 }
+
+/** DART 에서 온 값 */
+export interface DartInfo {
+  /** 보통주 재무. 우선주는 null(PER·PBR 을 싣지 않는다) */
+  fin: Financials | null;
+  /** 이 종목(보통주 또는 우선주)의 주당 현금배당금(원) */
+  dps: number | null;
+  disc: readonly Disclosure[];
+}
+
+export const NO_DART: DartInfo = { fin: null, dps: null, disc: [] };
 
 export interface StockInput {
   listing: ListingRow;
@@ -239,6 +238,7 @@ export interface StockInput {
   /** 확정된 한국 일봉(야후). 받지 못했으면 빈 목록 */
   bars: readonly Bar[];
   fundamentals: Fundamentals;
+  dart: DartInfo;
   /** 짝 지표마다의 확정된 미국 일봉 */
   usById: Readonly<Record<string, readonly Bar[]>>;
   nowMs: number;
@@ -249,7 +249,7 @@ const round = (value: number, digits: number) => Math.round(value * 10 ** digits
 
 /** 종목 하나의 상세와 목록 한 줄을 만든다 */
 export function buildStock(input: StockInput): { row: StockRow; detail: StockDetail } {
-  const { listing, asOf, bars, fundamentals, usById, nowMs, holidays } = input;
+  const { listing, asOf, bars, fundamentals, dart, usById, nowMs, holidays } = input;
   // 야후 일봉이 하루 늦으면 네이버 종가를 마지막 날로 붙인다. 같은 날이면 네이버 값으로 바꾼다
   const kr = bars.filter((bar) => bar.d <= asOf).slice();
   if (kr.length > 0 && kr[kr.length - 1].d === asOf) kr[kr.length - 1] = { d: asOf, c: listing.price };
@@ -268,6 +268,13 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     pair = { id: pairId, name: def.name, ret: ret === null ? null : round(ret, 4), bucket, ...stat, years: STAT_YEARS };
   }
 
+  // 시가총액(억 원)을 원으로 바꿔 DART 금액과 견준다. 적자·자본잠식이면 싣지 않는다
+  const capWon = listing.cap * 1e8;
+  const fin = dart.fin;
+  const per = fin && fin.ni !== null && fin.ni > 0 ? round(capWon / fin.ni, 2) : null;
+  const pbr = fin && fin.equity !== null && fin.equity > 0 ? round(capWon / fin.equity, 2) : null;
+  const div = dart.dps !== null && dart.dps > 0 ? round((dart.dps / listing.price) * 100, 2) : dart.dps === 0 ? 0 : null;
+
   const yearAgo = kr.length > 0 ? closeAsOf(kr, addDays(asOf, -365)) : null;
   const y1 = yearAgo !== null && kr[0].d <= addDays(asOf, -365) ? round(listing.price / yearAgo - 1, 4) : null;
 
@@ -283,12 +290,14 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     rank: listing.rank,
     hi52: fundamentals.hi52,
     lo52: fundamentals.lo52,
-    per: fundamentals.per,
-    pbr: fundamentals.pbr,
-    div: fundamentals.div,
+    per: per !== null && per < 10000 ? per : null,
+    pbr: pbr !== null && pbr < 1000 ? pbr : null,
+    div,
+    basis: fin && (per !== null || pbr !== null) ? fin.basis : null,
     y1,
     chart: kr.slice(-CHART_DAYS).map((bar) => round(bar.c, 2)),
     flows: fundamentals.flows,
+    disc: dart.disc.slice(0, 5).map(({ t, d }) => ({ t, d })),
     pair,
   };
   const row: StockRow = {
@@ -302,4 +311,39 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     pr: pair?.ret ?? null,
   };
   return { row, detail };
+}
+
+/** 네이버 일봉(siseJson.naver) 응답 글자 → 종가 일봉. 응답이 JSON 이 아니라(작은따옴표 머리줄) 줄마다 읽는다 */
+export function siseBars(text: string): Bar[] {
+  const out: Bar[] = [];
+  for (const match of text.matchAll(/\["(\d{8})",\s*(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)/g)) {
+    const d = naverDay(match[1]);
+    const c = Number(match[5]);
+    if (d && Number.isFinite(c) && c > 0) out.push({ d, c });
+  }
+  return out.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+}
+
+/** day 바로 전 한국 거래일 */
+export function prevTradingDay(day: Day, holidays: ReadonlySet<Day>): Day {
+  let d = lastWeekdayOnOrBefore(addDays(day, -1));
+  while (holidays.has(d)) d = lastWeekdayOnOrBefore(addDays(d, -1));
+  return d;
+}
+
+/** 쌓아 둔 일봉으로 오늘 종가를 이어 붙일 수 있는지. 전일 종가가 0.5% 넘게 다르면(액면분할·수정주가) 처음부터 다시 받는다 */
+export function historyNeed(cached: readonly Bar[], asOf: Day, prevDay: Day, prevClose: number | null): 'ok' | 'gap' | 'full' {
+  const before = cached.filter((bar) => bar.d < asOf);
+  const last = before[before.length - 1];
+  if (!last) return 'full';
+  if (last.d < prevDay) return 'gap';
+  if (prevClose !== null && prevClose > 0 && Math.abs(last.c / prevClose - 1) > 0.005) return 'full';
+  return 'ok';
+}
+
+/** 두 일봉을 날짜로 합친다(같은 날은 뒤의 것). since 보다 앞은 버린다 */
+export function mergeBars(a: readonly Bar[], b: readonly Bar[], since: Day): Bar[] {
+  const byDay = new Map<Day, number>();
+  for (const bar of [...a, ...b]) if (bar.d >= since) byDay.set(bar.d, bar.c);
+  return [...byDay.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([d, c]) => ({ d, c }));
 }

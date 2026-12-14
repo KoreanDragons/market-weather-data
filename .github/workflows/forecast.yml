@@ -23,7 +23,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 종목 캐시를 처음 채우는 날만 오래 걸린다(종목 데이터 만들기가 --budget 35분에서 스스로 멈춘다)
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
 
@@ -47,11 +48,30 @@ jobs:
       - name: 데이터 만들기
         run: node data-pipeline/build.mjs --out site/data
 
-      # 대형주 350개의 종가·지표·간밤 짝 지표(앱의 검색과 종목 상세). 실패해도 예보는 올리고, 앱은 지난 종목 파일을 본다
+      # 종목 캐시(일봉 5년·재무·배당·공시). 돌 때마다 새 이름으로 저장하고 가장 최근 것을 받는다
+      - name: 종목 캐시 받기
+        uses: actions/cache/restore@v6
+        with:
+          path: .stocks-cache
+          key: stocks-cache-${{ github.run_id }}
+          restore-keys: stocks-cache-
+
+      # 코스피·코스닥 전 종목의 종가·차트·간밤 짝 지표·52주·수급(네이버)과 PER·PBR·배당·공시(DART).
+      # 실패해도 예보는 올리고, 앱은 지난 종목 파일을 본다
       - name: 종목 데이터 만들기
         continue-on-error: true
-        timeout-minutes: 15
-        run: node data-pipeline/stocks.mjs --out site/data
+        timeout-minutes: 50
+        env:
+          OPEN_DART_API_KEY: ${{ secrets.OPEN_DART_API_KEY }}
+        run: node data-pipeline/stocks.mjs --out site/data --cache .stocks-cache --budget 35
+
+      # 도중에 멈춰도 그때까지 받은 것은 남긴다
+      - name: 종목 캐시 저장
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .stocks-cache
+          key: stocks-cache-${{ github.run_id }}
 
       - name: 올리기
         working-directory: site
@@ -59,9 +79,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if git diff --cached --quiet; then
+          if git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet; then
             echo "바뀐 것이 없다"
           else
-            git commit -m "data: $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push origin gh-pages
+            # 종목 파일이 수천 개라 이력을 쌓지 않고 커밋 하나로 덮어쓴다(저장소가 커지지 않게)
+            tree=$(git write-tree)
+            commit=$(git commit-tree "$tree" -m "data: $(date -u +%Y-%m-%dT%H:%MZ)")
+            git push -f origin "$commit:refs/heads/gh-pages"
           fi
