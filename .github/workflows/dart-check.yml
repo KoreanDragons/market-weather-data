@@ -1,0 +1,15 @@
+# DART OpenAPI 가 Actions 러너에서 열리는지 본다(키 없이 부르면 정상 서버는 "키 없음" JSON 을 돌려준다). 손으로만 돈다.
+name: dart-check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          for url in https://opendart.fss.or.kr/api/list.json https://opendart.fss.or.kr/ https://dart.fss.or.kr/ https://m.stock.naver.com/; do
+            echo "== $url"
+            curl -sS -m 30 -o body.txt -w "http %{http_code} time %{time_total}s ip %{remote_ip}\n" "$url" || echo "curl 실패 $?"
+            head -c 200 body.txt 2>/dev/null; echo
+          done
