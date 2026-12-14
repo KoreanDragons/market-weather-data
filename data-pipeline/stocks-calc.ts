@@ -8,6 +8,7 @@ import type { Day } from '../src/lib/kst.ts';
 import type { Flow, Market, PairInfo, StockDetail, StockRow } from '../src/lib/stocks.ts';
 import { closeAsOf, nextTradingDay, overnightRet, usBarFinalMs } from './calc.ts';
 import type { Bar } from './calc.ts';
+import { distinctDisclosures } from './dart-calc.ts';
 import type { Disclosure } from './dart-calc.ts';
 
 /**
@@ -299,7 +300,7 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     y1,
     chart: kr.slice(-CHART_DAYS).map((bar) => round(bar.c, 2)),
     flows: fundamentals.flows,
-    disc: dart.disc.slice(0, 5).map(({ t, d }) => ({ t, d })),
+    disc: distinctDisclosures(dart.disc).map(({ t, d }) => ({ t, d })),
     pair,
   };
   const row: StockRow = {

@@ -26,8 +26,8 @@ export function disclosuresOf(rows: ReadonlyArray<{ stock_code?: string; report_
   return out;
 }
 
-/** 지난 공시와 새 공시를 합쳐 최근 것부터 keep 개만 남긴다 */
-export function mergeDisclosures(before: readonly Disclosure[] | undefined, added: readonly Disclosure[] | undefined, keep = 5): Disclosure[] {
+/** 지난 공시와 새 공시를 합쳐 최근 것부터 keep 개만 남긴다(캐시에는 넉넉히 둔다) */
+export function mergeDisclosures(before: readonly Disclosure[] | undefined, added: readonly Disclosure[] | undefined, keep = 20): Disclosure[] {
   const byNo = new Map<string, Disclosure>();
   for (const item of [...(before ?? []), ...(added ?? [])]) byNo.set(item.no, item);
   return [...byNo.values()].sort((a, b) => (a.no < b.no ? 1 : a.no > b.no ? -1 : 0)).slice(0, keep);
@@ -36,4 +36,18 @@ export function mergeDisclosures(before: readonly Disclosure[] | undefined, adde
 /** 우선주(끝자리가 0이 아닌 코드: 005935, 00104K)의 보통주 코드. 보통주면 null */
 export function commonCodeOf(code: string): string | null {
   return /^[0-9A-Z]{5}[1-9A-Z]$/.test(code) ? `${code.slice(0, 5)}0` : null;
+}
+
+/** 화면에 보일 공시: 같은 날 같은 이름(정정 공시를 여러 건 낸 경우 등)은 하나만, 최근 것부터 count 개 */
+export function distinctDisclosures(items: readonly Disclosure[], count = 5): Disclosure[] {
+  const seen = new Set<string>();
+  const out: Disclosure[] = [];
+  for (const item of items) {
+    const key = `${item.d}|${item.t}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= count) break;
+  }
+  return out;
 }

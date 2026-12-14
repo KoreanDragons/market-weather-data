@@ -110,7 +110,8 @@ if (missingPairs.length > 4) throw new Error(`짝 지표를 ${missingPairs.lengt
 //  사용자가 "PER·배당은 네이버로 되돌리기"를 골랐다. 공시는 하루 수십 번이면 된다)
 const dartFile = path.join(cacheDir, 'dart.json');
 const dart = await readJson(dartFile, {});
-const disc = { until: dart.disc?.until ?? null, data: dart.disc?.data ?? {} };
+// v2: 회사마다 20건까지 둔다(그 전 판은 5건이라 같은 이름 정정 공시가 다 차지했다). 처음 한 번 45일을 다시 받아 합친다
+const disc = dart.disc?.v === 2 ? dart.disc : { v: 2, until: null, data: dart.disc?.data ?? {} };
 const key = dartKey();
 const dartLog = [];
 if (!key) {
