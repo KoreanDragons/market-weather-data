@@ -21,8 +21,8 @@ async function fetchJson(url) {
   throw lastError;
 }
 
-/** 한 종목의 일봉(기본 10년). 종가가 빈 날은 뺀다 */
-export async function fetchBars(symbol, range = '10y') {
+/** 한 종목의 일봉(기본 10년). 종가가 빈 날은 뺀다. 일봉이 minBars 개보다 적으면 실패로 친다 */
+export async function fetchBars(symbol, range = '10y', minBars = 300) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
   const json = await fetchJson(url);
   const result = json?.chart?.result?.[0];
@@ -53,7 +53,7 @@ export async function fetchBars(symbol, range = '10y') {
     seen.add(d);
     bars.push({ d, c: close });
   }
-  if (bars.length < 300) throw new Error(`${symbol}: 일봉이 ${bars.length}개뿐이다`);
+  if (bars.length < minBars) throw new Error(`${symbol}: 일봉이 ${bars.length}개뿐이다`);
   return bars;
 }
 

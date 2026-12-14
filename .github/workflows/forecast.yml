@@ -1,4 +1,4 @@
-# 장날씨 데이터 파일을 만들어 gh-pages 브랜치의 data/ 에 올린다.
+# 오늘 장 맑음? 데이터 파일(예보 today.json, 종목 stocks.json·s/<코드>.json)을 만들어 gh-pages 브랜치의 data/ 에 올린다.
 # 이 폴더(market-weather)를 GitHub 저장소의 루트로 올렸을 때 동작한다. 설정 순서는 data-pipeline/README.md.
 # 시각은 UTC 다. 한국 시간 = UTC + 9시간. 예약 실행은 수십 분 늦을 수 있어 여러 번 건다.
 # 같은 날 아침에 여러 번 돌아도 처음 만든 예보는 바뀌지 않는다(pipeline.ts 가 덮어쓰지 않는다).
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -46,6 +46,12 @@ jobs:
       # 의존 패키지가 없어 npm install 을 하지 않는다. 실패하면 올리지 않고 끝나므로 앱은 지난 파일을 계속 본다
       - name: 데이터 만들기
         run: node data-pipeline/build.mjs --out site/data
+
+      # 대형주 350개의 종가·지표·간밤 짝 지표(앱의 검색과 종목 상세). 실패해도 예보는 올리고, 앱은 지난 종목 파일을 본다
+      - name: 종목 데이터 만들기
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node data-pipeline/stocks.mjs --out site/data
 
       - name: 올리기
         working-directory: site

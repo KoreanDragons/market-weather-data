@@ -1,0 +1,291 @@
+import { isDay } from './kst.ts';
+import type { Day } from './kst.ts';
+
+/**
+ * 종목 데이터 파일의 모양. data-pipeline/stocks.mjs 가 만들고 앱이 받는다.
+ * - stocks.json: 검색과 첫 화면에 쓰는 대형주 목록(코스피 시가총액 상위 200 + 코스닥 150)
+ * - s/<종목코드>.json: 종목 하나의 상세
+ * 등락은 모두 소수다(0.012 = +1.2%). 가격은 원, 시가총액은 억 원.
+ */
+export type Market = 'KS' | 'KQ';
+
+export interface StockRow {
+  /** 종목코드(6자리. 2024년 뒤 상장 종목은 영문이 섞인다) */
+  c: string;
+  n: string;
+  m: Market;
+  /** 종가 */
+  p: number;
+  /** 직전 거래일보다 등락 */
+  r: number;
+  /** 시가총액(억 원) */
+  cap: number;
+  /** 짝 미국 지표 id(pairs 의 키). 고르지 못했으면 null */
+  pair: string | null;
+  /** 짝 지표의 간밤 등락. 아직 미국장이 끝나지 않았거나 값이 없으면 null */
+  pr: number | null;
+}
+
+export interface StockList {
+  v: 1;
+  generatedAt: string;
+  /** 종가의 날짜(가장 최근에 끝난 한국 장) */
+  asOf: Day;
+  /** 간밤 등락을 잰 마지막 미국 장의 날짜. 그 미국 장이 아직 끝나지 않았으면 null */
+  usDate: Day | null;
+  /** 짝 지표 id → 이름 */
+  pairs: Record<string, string>;
+  /** 시가총액 큰 순 */
+  list: StockRow[];
+}
+
+/** 하루의 투자자별 순매수 수량(주). 양수면 산 쪽이 많았다 */
+export interface Flow {
+  d: Day;
+  /** 외국인 */
+  f: number;
+  /** 기관 */
+  o: number;
+  /** 개인 */
+  i: number;
+}
+
+export interface PairInfo {
+  id: string;
+  name: string;
+  /** 간밤 등락. 아직이면 null */
+  ret: number | null;
+  /** 간밤 등락이 속한 구간(forecast.ts 의 BUCKET_LABELS). 등락이 없거나 0%면 null */
+  bucket: number | null;
+  /** 지난 years 년 동안 짝 지표가 같은 구간으로 움직인 다음 날: n일 가운데 up일 올랐다 */
+  n: number;
+  up: number;
+  years: number;
+}
+
+export interface StockDetail {
+  v: 1;
+  c: string;
+  n: string;
+  m: Market;
+  asOf: Day;
+  p: number;
+  r: number;
+  cap: number;
+  /** 그 시장 안 시가총액 순위 */
+  rank: number | null;
+  hi52: number | null;
+  lo52: number | null;
+  per: number | null;
+  pbr: number | null;
+  /** 배당수익률(%) 3.36 = 3.36% */
+  div: number | null;
+  /** 1년 전 종가보다 등락 */
+  y1: number | null;
+  /** 최근 1년 종가(오래된 것부터) */
+  chart: number[];
+  /** 최근 거래일부터 거꾸로 */
+  flows: Flow[];
+  pair: PairInfo | null;
+}
+
+export const MARKET_NAME: Record<Market, string> = { KS: '코스피', KQ: '코스닥' };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9A-Z]{6}$/.test(value);
+}
+
+function isName(value: unknown, max = 40): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max;
+}
+
+function isMarket(value: unknown): value is Market {
+  return value === 'KS' || value === 'KQ';
+}
+
+function isPositive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function isRet(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 50;
+}
+
+function isNumOrNull(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isPairId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9]{1,12}$/.test(value);
+}
+
+function parseRow(value: unknown, pairs: Record<string, string>): StockRow | null {
+  if (!isObject(value)) return null;
+  const { c, n, m, p, r, cap, pair, pr } = value;
+  if (!isCode(c) || !isName(n) || !isMarket(m) || !isPositive(p) || !isRet(r) || !isPositive(cap)) return null;
+  if (pair !== null && !(isPairId(pair) && pairs[pair])) return null;
+  if (pr !== null && !isRet(pr)) return null;
+  return { c, n, m, p, r, cap, pair, pr };
+}
+
+/** 받은 목록을 검사한다. 어긋난 줄은 빼고, 틀이 어긋나면 null */
+export function parseStockList(value: unknown): StockList | null {
+  if (!isObject(value) || value.v !== 1 || typeof value.generatedAt !== 'string' || !isDay(value.asOf)) return null;
+  if (value.usDate !== null && !isDay(value.usDate)) return null;
+  if (!isObject(value.pairs) || !Array.isArray(value.list) || value.list.length > 1000) return null;
+  const pairs: Record<string, string> = {};
+  for (const [id, name] of Object.entries(value.pairs)) {
+    if (!isPairId(id) || !isName(name, 24)) return null;
+    pairs[id] = name;
+  }
+  const list: StockRow[] = [];
+  const seen = new Set<string>();
+  for (const raw of value.list) {
+    const row = parseRow(raw, pairs);
+    if (!row || seen.has(row.c)) continue;
+    seen.add(row.c);
+    list.push(row);
+  }
+  if (list.length === 0) return null;
+  return { v: 1, generatedAt: value.generatedAt, asOf: value.asOf, usDate: value.usDate, pairs, list };
+}
+
+function parseFlow(value: unknown): Flow | null {
+  if (!isObject(value) || !isDay(value.d)) return null;
+  const { f, o, i } = value;
+  if (![f, o, i].every((x) => typeof x === 'number' && Number.isFinite(x))) return null;
+  return { d: value.d, f: f as number, o: o as number, i: i as number };
+}
+
+function parsePair(value: unknown): PairInfo | null {
+  if (!isObject(value)) return null;
+  const { id, name, ret, bucket, n, up, years } = value;
+  if (!isPairId(id) || !isName(name, 24) || !(ret === null || isRet(ret))) return null;
+  if (!(bucket === null || (isCount(bucket) && bucket <= 5))) return null;
+  if (!isCount(n) || !isCount(up) || up > n || !isCount(years) || years < 1) return null;
+  return { id, name, ret, bucket, n, up, years };
+}
+
+/** 받은 상세를 검사한다. 하나라도 어긋나면 null */
+export function parseStockDetail(value: unknown): StockDetail | null {
+  if (!isObject(value) || value.v !== 1) return null;
+  const { c, n, m, asOf, p, r, cap, rank, hi52, lo52, per, pbr, div, y1, chart, flows, pair } = value;
+  if (!isCode(c) || !isName(n) || !isMarket(m) || !isDay(asOf) || !isPositive(p) || !isRet(r) || !isPositive(cap)) return null;
+  if (!(rank === null || (isCount(rank) && rank > 0))) return null;
+  if (![hi52, lo52, per, pbr, div].every(isNumOrNull)) return null;
+  if (!(y1 === null || isRet(y1))) return null;
+  if (!Array.isArray(chart) || chart.length > 400 || !chart.every(isPositive)) return null;
+  if (!Array.isArray(flows) || flows.length > 20) return null;
+  const parsedFlows: Flow[] = [];
+  for (const raw of flows) {
+    const flow = parseFlow(raw);
+    if (!flow) return null;
+    parsedFlows.push(flow);
+  }
+  const parsedPair = pair === null ? null : parsePair(pair);
+  if (pair !== null && !parsedPair) return null;
+  return {
+    v: 1,
+    c,
+    n,
+    m,
+    asOf,
+    p,
+    r,
+    cap,
+    rank: rank as number | null,
+    hi52: hi52 as number | null,
+    lo52: lo52 as number | null,
+    per: per as number | null,
+    pbr: pbr as number | null,
+    div: div as number | null,
+    y1: y1 as number | null,
+    chart: chart as number[],
+    flows: parsedFlows,
+    pair: parsedPair,
+  };
+}
+
+// ---------- 찾기 ----------
+
+const CHOSEONG = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+
+/** 한글 음절은 첫소리로 바꾸고 나머지 글자는 그대로 둔다. '삼성전자' → 'ㅅㅅㅈㅈ' */
+export function choseongOf(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    out += code >= 0xac00 && code <= 0xd7a3 ? CHOSEONG[Math.floor((code - 0xac00) / 588)] : ch;
+  }
+  return out;
+}
+
+function normalize(text: string): string {
+  return text.replace(/\s+/g, '').toLowerCase();
+}
+
+/**
+ * 이름·종목코드·초성으로 찾는다. 앞에서부터 맞는 것을 먼저, 그다음은 시가총액 큰 순.
+ * 'ㅅㅅ' → 삼성전자·삼성SDI…, '하이닉' → SK하이닉스, '0059' → 삼성전자
+ */
+export function searchStocks(list: readonly StockRow[], query: string, limit = 30): StockRow[] {
+  const q = normalize(query);
+  if (q === '') return [];
+  const initialsOnly = /^[ㄱ-ㅎ]+$/.test(q);
+  const scored: Array<{ row: StockRow; score: number; index: number }> = [];
+  list.forEach((row, index) => {
+    const name = normalize(row.n);
+    let score = -1;
+    if (name.startsWith(q) || row.c.toLowerCase().startsWith(q)) score = 0;
+    else if (name.includes(q)) score = 1;
+    else if (initialsOnly) {
+      const initials = choseongOf(name);
+      if (initials.startsWith(q)) score = 2;
+      else if (initials.includes(q)) score = 3;
+    }
+    if (score >= 0) scored.push({ row, score, index });
+  });
+  scored.sort((a, b) => a.score - b.score || a.index - b.index);
+  return scored.slice(0, limit).map((item) => item.row);
+}
+
+// ---------- 말로 옮기기 ----------
+
+/** '175,200원' */
+export function priceText(price: number): string {
+  return `${Math.round(price).toLocaleString('ko-KR')}원`;
+}
+
+/** 억 원 → '1,024조', '8,520억' */
+export function capText(eok: number): string {
+  if (eok >= 10000) {
+    const jo = eok / 10000;
+    return `${(jo >= 100 ? Math.round(jo) : Math.round(jo * 10) / 10).toLocaleString('ko-KR')}조`;
+  }
+  return `${Math.round(eok).toLocaleString('ko-KR')}억`;
+}
+
+/** 52주 최저~최고 사이 어디쯤인가(0~1). 값이 없거나 폭이 없으면 null */
+export function rangePosition(price: number, lo: number | null, hi: number | null): number | null {
+  if (lo === null || hi === null || !(hi > lo)) return null;
+  return Math.min(1, Math.max(0, (price - lo) / (hi - lo)));
+}
+
+/** 최근 며칠 가운데 산 쪽이 많았던 날과 판 쪽이 많았던 날 */
+export function flowDays(flows: readonly Flow[], who: 'f' | 'o' | 'i'): { buy: number; sell: number; n: number } {
+  let buy = 0;
+  let sell = 0;
+  for (const flow of flows) {
+    if (flow[who] > 0) buy += 1;
+    else if (flow[who] < 0) sell += 1;
+  }
+  return { buy, sell, n: flows.length };
+}
