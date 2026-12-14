@@ -203,3 +203,14 @@ export function ownersFinancials(annual: OwnersPart, latest: OwnersPart | null, 
 export function hasConsolidated(rows: readonly AcntRow[] | null | undefined): boolean {
   return (rows ?? []).some((row) => row.fs_div === 'CFS');
 }
+
+/** 공시검색(list.json) 줄에서 종목코드 → 고유번호를 모은다(고유번호 묶음 없이도 대부분의 상장사를 안다) */
+export function corpPairsOf(rows: ReadonlyArray<{ stock_code?: string; corp_code?: string }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    const code = row.stock_code?.trim();
+    const corp = row.corp_code?.trim();
+    if (code && /^[0-9A-Z]{6}$/.test(code) && corp && /^\d{8}$/.test(corp)) out[code] = corp;
+  }
+  return out;
+}

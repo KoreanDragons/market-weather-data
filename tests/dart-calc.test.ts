@@ -5,6 +5,7 @@ import { deflateRawSync } from 'node:zlib';
 import {
   commonCodeOf,
   corpMapOf,
+  corpPairsOf,
   dartAmount,
   disclosuresOf,
   dividendsOf,
@@ -128,4 +129,10 @@ test('지주회사: 비지배지분을 뺀 지배기업 소유주 몫으로 다�
   assert.equal(ownersOf([{ sj_div: 'IS', account_id: 'ifrs-full_ProfitLoss', account_nm: '당기순이익', thstrm_amount: '7' }]), null);
   assert.equal(hasConsolidated([{ fs_div: 'OFS' }]), false);
   assert.equal(hasConsolidated([{ fs_div: 'OFS' }, { fs_div: 'CFS' }]), true);
+});
+
+test('공시에서 고유번호 모으기', () => {
+  assert.deepEqual(corpPairsOf([{ stock_code: '005930', corp_code: '00126380' }, { stock_code: '', corp_code: '00999999' }, { stock_code: '000660', corp_code: 'x' }]), {
+    '005930': '00126380',
+  });
 });

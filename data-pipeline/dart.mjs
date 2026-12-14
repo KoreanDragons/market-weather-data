@@ -2,7 +2,7 @@
 // 하루 호출 한도는 2만 번이다. 이 스크립트는 재무 주 1회(약 100번), 연결 재무제표(새 보고서가 나온 회사만), 배당 월 1회(종목 수만큼),
 // 공시 매일(수십 번)만 부른다. 빨리 연달아 부르면 DART 가 이 IP 의 연결을 한동안 끊는다(2026-12-15 0시 30분쯤, 2개씩 동시에 부르다 이 PC 가 막힘).
 // 그래서 한 번에 하나씩, 호출 사이를 MIN_GAP_MS 이상 띄우고, 연결이 연달아 끊기면 이번 실행에서는 더 부르지 않는다.
-import { corpMapOf, disclosuresOf, unzipFirst } from './dart-calc.ts';
+import { corpMapOf, corpPairsOf, disclosuresOf, unzipFirst } from './dart-calc.ts';
 
 const BASE = 'https://opendart.fss.or.kr/api';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,9 +63,12 @@ async function call(path, params, key) {
   throw lastError;
 }
 
-/** 종목코드 → 고유번호. 묶음이 3.6MB 라 GitHub 러너(미국)에서는 3분 넘게 걸린다(2026-12-15 잰 값: 18KB/s) */
-export async function fetchCorpMap(key) {
-  const response = await throttled(() => fetch(`${BASE}/corpCode.xml?crtfc_key=${key}`, { signal: AbortSignal.timeout(300_000) }));
+/**
+ * 종목코드 → 고유번호 묶음 전체. 3.6MB 라 GitHub 러너(미국)에서는 3~5분 넘게 걸리고 시간이 다 돼 끊기기도 한다
+ * (2026-12-15: 한 번은 18KB/s 로 202초, 한 번은 5분 넘김). 그래서 공시에서 모은 고유번호를 먼저 쓰고 이것은 남는 시간에만 받는다.
+ */
+export async function fetchCorpMap(key, timeoutMs) {
+  const response = await throttled(() => fetch(`${BASE}/corpCode.xml?crtfc_key=${key}`, { signal: AbortSignal.timeout(timeoutMs) }));
   if (!response.ok) throw new Error(`corpCode HTTP ${response.status}`);
   const xml = unzipFirst(new Uint8Array(await response.arrayBuffer())).toString('utf8');
   const map = corpMapOf(xml);
@@ -92,7 +95,7 @@ export async function fetchDividend(corpCode, year, key) {
   return json.list ?? [];
 }
 
-/** 기간 안의 유가증권(Y)·코스닥(K) 공시. 종목코드 → 공시 목록 */
+/** 기간 안의 유가증권(Y)·코스닥(K) 공시. byCode: 종목코드 → 공시 목록, corps: 종목코드 → 고유번호 */
 export async function fetchDisclosures(fromYmd, toYmd, key) {
   const rows = [];
   for (const cls of ['Y', 'K']) {
@@ -102,7 +105,7 @@ export async function fetchDisclosures(fromYmd, toYmd, key) {
       if (!json.total_page || page >= json.total_page) break;
     }
   }
-  return disclosuresOf(rows);
+  return { byCode: disclosuresOf(rows), corps: corpPairsOf(rows) };
 }
 
 /** 회사 하나의 연결 전체 재무제표 */

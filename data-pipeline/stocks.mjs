@@ -114,10 +114,12 @@ dart.fin ??= { at: null, data: {} };
 dart.own ??= {};
 dart.div ??= {};
 dart.disc ??= { until: null, data: {} };
+// 종목코드 → 고유번호. 공시에서 모으고, 고유번호 묶음 전체는 남는 시간에만 받는다(러너에서 몇 분 걸린다)
+dart.corps ??= { map: {}, fullAt: null, tryAt: null };
 const key = dartKey();
 const year = Number(asOf.slice(0, 4));
 const ageDays = (iso) => (iso ? (nowMs - Date.parse(iso)) / DAY_MS : Infinity);
-const corpOf = (code) => dart.corp?.map?.[code] ?? null;
+const corpOf = (code) => dart.corps.map[code] ?? null;
 const dartLog = [];
 if (!key) {
   console.warn('OPEN_DART_API_KEY 가 없어 재무·배당·공시를 새로 받지 않는다');
@@ -125,11 +127,20 @@ if (!key) {
   try {
     // DART 는 22분까지만 쓴다(네이버 일봉·수급에 시간을 남긴다). 러너에서는 호출 하나에 0.8초쯤 걸린다
     const dartDeadline = Math.min(deadline - 8 * 60_000, Date.now() + 22 * 60_000);
-    if (!dart.corp || ageDays(dart.corp.at) > 7) dart.corp = { at: new Date(nowMs).toISOString(), map: await fetchCorpMap(key) };
+    // 공시: 지난번 받은 날부터 오늘까지(처음이면 최근 45일: 11월 중순 분기보고서가 들어가 거의 모든 상장사의 고유번호도 모인다)
+    const today = kstDay(nowMs);
+    const from = dart.disc.until && dart.disc.until > addDays(today, -85) ? dart.disc.until : addDays(today, -45);
+    const added = await fetchDisclosures(ymd(from), ymd(today), key);
+    for (const [code, items] of Object.entries(added.byCode)) dart.disc.data[code] = mergeDisclosures(dart.disc.data[code], items);
+    Object.assign(dart.corps.map, added.corps);
+    dart.disc.until = today;
+    dartLog.push(`공시 ${from}~${today} ${Object.keys(added.byCode).length}개 회사`);
+
     const commons = universe.map(({ row }) => row.code).filter((code) => corpOf(code));
 
-    // 재무: 직전 사업연도 연간 + 그 뒤 가장 최근 분기. 직전 연도 사업보고서가 아직 없으면 한 해 더 앞을 쓴다
-    if (ageDays(dart.fin.at) > 6) {
+    // 재무: 직전 사업연도 연간 + 그 뒤 가장 최근 분기. 직전 연도 사업보고서가 아직 없으면 한 해 더 앞을 쓴다.
+    // 6일마다, 또는 고유번호를 아는 회사가 10% 넘게 늘었을 때 다시 계산한다
+    if (ageDays(dart.fin.at) > 6 || commons.length > (dart.fin.n ?? 0) * 1.1) {
       const corps = (codes) => codes.map(corpOf);
       const annual = await fetchMultiAcnt(corps(commons), year - 1, '11011', key);
       const older = commons.filter((code) => !annual[code]);
@@ -156,7 +167,7 @@ if (!key) {
         data[code] = { ...fin, annualYear, latest: l ? `${l.year}-${l.code}` : null, cfs: hasConsolidated(rows) };
       }
       if (Object.keys(data).length < commons.length * 0.5) throw new Error(`재무를 ${Object.keys(data).length}/${commons.length}개만 계산했다`);
-      dart.fin = { at: new Date(nowMs).toISOString(), data };
+      dart.fin = { at: new Date(nowMs).toISOString(), n: commons.length, data };
       dartLog.push(`재무 ${Object.keys(data).length}/${commons.length}`);
     }
 
@@ -188,14 +199,6 @@ if (!key) {
     });
     dartLog.push(`지배주주 몫 ${ownDone}/${ownDue.length}`);
 
-    // 공시: 지난번 받은 날부터 오늘까지(처음이면 최근 45일. 하루 700건쯤이라 100건씩 한 쪽)
-    const today = kstDay(nowMs);
-    const from = dart.disc.until && dart.disc.until > addDays(today, -85) ? dart.disc.until : addDays(today, -45);
-    const added = await fetchDisclosures(ymd(from), ymd(today), key);
-    for (const [code, items] of Object.entries(added)) dart.disc.data[code] = mergeDisclosures(dart.disc.data[code], items);
-    dart.disc.until = today;
-    dartLog.push(`공시 ${from}~${today} ${Object.keys(added).length}개 회사`);
-
     // 배당: 종목마다 30일에 한 번. 시간을 10분까지만 쓴다(처음엔 며칠에 나눠 채운다)
     const divDeadline = Math.min(dartDeadline, Date.now() + 10 * 60_000);
     const due = commons.filter((code) => ageDays(dart.div[code]?.at) > 30);
@@ -215,6 +218,19 @@ if (!key) {
     });
     dartLog.push(`배당 ${done}/${due.length}`);
     if (dartBlocked()) dartLog.push('연결이 끊겨 도중에 멈춤');
+
+    // 고유번호 묶음 전체: 30일에 한 번, 하루에 한 번만 시도, DART 시간이 6분 넘게 남았을 때만. 실패해도 그만이다
+    const left = dartDeadline - Date.now();
+    if (ageDays(dart.corps.fullAt) > 30 && ageDays(dart.corps.tryAt) > 1 && left > 6 * 60_000 && !dartBlocked()) {
+      dart.corps.tryAt = new Date(nowMs).toISOString();
+      try {
+        Object.assign(dart.corps.map, await fetchCorpMap(key, Math.min(540_000, left - 60_000)));
+        dart.corps.fullAt = new Date(nowMs).toISOString();
+        dartLog.push(`고유번호 묶음 ${Object.keys(dart.corps.map).length}개`);
+      } catch (error) {
+        dartLog.push(`고유번호 묶음 못 받음(${error.message ?? error})`);
+      }
+    }
   } catch (error) {
     console.warn(`DART 를 받다 멈췄다(쌓아 둔 값을 쓴다): ${error.message ?? error}`);
     dartLog.push(`도중에 멈춤(${error.message ?? error})`);
