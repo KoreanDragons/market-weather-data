@@ -48,7 +48,7 @@ jobs:
       - name: 데이터 만들기
         run: node data-pipeline/build.mjs --out site/data
 
-      # 종목 캐시(일봉 5년·재무·배당·공시). 돌 때마다 새 이름으로 저장하고 가장 최근 것을 받는다
+      # 종목 캐시(일봉 5년·종목 정보·공시). 돌 때마다 새 이름으로 저장하고 가장 최근 것을 받는다
       - name: 종목 캐시 받기
         uses: actions/cache/restore@v6
         with:
@@ -56,7 +56,7 @@ jobs:
           key: stocks-cache-${{ github.run_id }}
           restore-keys: stocks-cache-
 
-      # 코스피·코스닥 전 종목의 종가·차트·간밤 짝 지표·52주·수급(네이버)과 PER·PBR·배당·공시(DART).
+      # 코스피·코스닥 전 종목의 종가·차트·간밤 짝 지표·PER·배당·52주·수급(네이버)과 최근 공시(DART).
       # 실패해도 예보는 올리고, 앱은 지난 종목 파일을 본다
       - name: 종목 데이터 만들기
         continue-on-error: true

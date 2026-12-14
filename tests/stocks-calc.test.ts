@@ -45,7 +45,7 @@ test('시가총액 순위 한 줄: 주식만, 등락은 소수로', () => {
   assert.equal(listingRow({ ...raw, closePrice: '-' }, 'KS', 1), null);
 });
 
-test('종목 정보: 52주 범위, 수급은 최근 5일', () => {
+test('종목 정보: 적자 PER 은 싣지 않고, 수급은 최근 5일', () => {
   const raw = {
     totalInfos: [
       { code: 'per', value: '-12.3배' },
@@ -62,6 +62,9 @@ test('종목 정보: 52주 범위, 수급은 최근 5일', () => {
     })),
   };
   const f = fundamentalsOf(raw);
+  assert.equal(f.per, null);
+  assert.equal(f.pbr, 1.89);
+  assert.equal(f.div, 3.36);
   assert.equal(f.hi52, 380000);
   assert.equal(f.flows.length, 5);
   assert.deepEqual(f.flows[0], { d: '2026-12-14', f: 1000, o: -500, i: -500 });
@@ -100,7 +103,7 @@ test('간밤 등락: 미국 장이 끝나기 전에는 null, 끝나면 그 등�
   assert.equal(morning.usDate, '2026-12-14');
 });
 
-test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙이고, PER·PBR·배당은 DART 로 계산한다', () => {
+test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙이고, 공시는 5개까지', () => {
   const kr: Bar[] = [];
   const us: Bar[] = [];
   let day = Date.UTC(2024, 0, 1);
@@ -124,13 +127,8 @@ test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙�
     listing: { code: '000660', name: 'SK하이닉스', market: 'KS', price: 1234, ret: 0.01, cap: 5000, rank: 2 },
     asOf,
     bars: yahooLate,
-    fundamentals: { hi52: 2000, lo52: 1000, flows: [] },
-    // 시가총액 5000억 원, 순이익 1000억 원 → PER 5, 자본 2500억 원 → PBR 2, 배당 24.68원 / 1234원 → 2%
-    dart: {
-      fin: { ni: 1000e8, equity: 2500e8, basis: '2026년 3분기' },
-      dps: 24.68,
-      disc: [{ t: '분기보고서 (2026.09)', d: '2026-11-14', no: '20261114000123' }],
-    },
+    fundamentals: { per: 5, pbr: 2, div: 2, hi52: 2000, lo52: 1000, flows: [] },
+    dart: { disc: [{ t: '분기보고서 (2026.09)', d: '2026-11-14', no: '20261114000123' }] },
     usById: { mu: us },
     nowMs: kstTimeMs(asOf, 17),
     holidays: NONE,
@@ -143,31 +141,8 @@ test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙�
   assert.equal(detail.per, 5);
   assert.equal(detail.pbr, 2);
   assert.equal(detail.div, 2);
-  assert.equal(detail.basis, '2026년 3분기');
   assert.deepEqual(detail.disc, [{ t: '분기보고서 (2026.09)', d: '2026-11-14' }]);
   assert.ok(parseStockDetail(JSON.parse(JSON.stringify(detail))));
-});
-
-test('적자·우선주: PER 은 싣지 않고, 배당 0 은 0 으로', () => {
-  const base = {
-    listing: { code: '005935', name: '삼성전자우', market: 'KS' as const, price: 1000, ret: 0, cap: 100, rank: 9 },
-    asOf: '2026-12-14',
-    bars: [],
-    fundamentals: { hi52: null, lo52: null, flows: [] },
-    usById: {},
-    nowMs: kstTimeMs('2026-12-14', 17),
-    holidays: NONE,
-  };
-  const loss = buildStock({ ...base, dart: { fin: { ni: -5e8, equity: 50e8, basis: '2025년 연간' }, dps: 0, disc: [] } }).detail;
-  assert.equal(loss.per, null);
-  assert.equal(loss.pbr, 2);
-  assert.equal(loss.div, 0);
-  assert.equal(loss.basis, '2025년 연간');
-  const pref = buildStock({ ...base, dart: { fin: null, dps: null, disc: [] } }).detail;
-  assert.equal(pref.per, null);
-  assert.equal(pref.basis, null);
-  assert.equal(pref.div, null);
-  assert.deepEqual(pref.chart, []);
 });
 
 test('네이버 일봉 응답 읽기', () => {

@@ -8,7 +8,7 @@ import type { Day } from '../src/lib/kst.ts';
 import type { Flow, Market, PairInfo, StockDetail, StockRow } from '../src/lib/stocks.ts';
 import { closeAsOf, nextTradingDay, overnightRet, usBarFinalMs } from './calc.ts';
 import type { Bar } from './calc.ts';
-import type { Disclosure, Financials } from './dart-calc.ts';
+import type { Disclosure } from './dart-calc.ts';
 
 /**
  * 종목마다 견줘 볼 미국 지표 후보. 종목마다 최근 2년 동안 "간밤 등락"과 "다음 날 종목 등락"이
@@ -185,14 +185,19 @@ export function listingRow(raw: unknown, market: Market, rank: number): ListingR
   return { code, name: name.slice(0, 40), market, price, ret: Math.round(ratio * 100) / 10000, cap, rank };
 }
 
-/** 네이버 종목 통합 정보에서 쓸 값(가격 쪽). 재무·배당은 DART 에서 따로 계산한다 */
+/** 네이버 종목 통합 정보에서 쓸 값 */
 export interface Fundamentals {
+  /** 적자면 null */
+  per: number | null;
+  pbr: number | null;
+  /** 배당수익률(%). 모르면 null */
+  div: number | null;
   hi52: number | null;
   lo52: number | null;
   flows: Flow[];
 }
 
-export const NO_FUNDAMENTALS: Fundamentals = { hi52: null, lo52: null, flows: [] };
+export const NO_FUNDAMENTALS: Fundamentals = { per: null, pbr: null, div: null, hi52: null, lo52: null, flows: [] };
 
 /** 네이버 종목 통합 정보(api/stock/<코드>/integration) 응답을 읽는다 */
 export function fundamentalsOf(raw: unknown): Fundamentals {
@@ -218,19 +223,24 @@ export function fundamentalsOf(raw: unknown): Fundamentals {
       if (d && f !== null && o !== null && i !== null) flows.push({ d, f, o, i });
     }
   }
-  return { hi52: naverNumber(infos.get('highPriceOf52Weeks')), lo52: naverNumber(infos.get('lowPriceOf52Weeks')), flows };
+  const per = naverNumber(infos.get('per'));
+  const pbr = naverNumber(infos.get('pbr'));
+  return {
+    per: per !== null && per > 0 && per < 10000 ? per : null,
+    pbr: pbr !== null && pbr > 0 && pbr < 1000 ? pbr : null,
+    div: naverNumber(infos.get('dividendYieldRatio')),
+    hi52: naverNumber(infos.get('highPriceOf52Weeks')),
+    lo52: naverNumber(infos.get('lowPriceOf52Weeks')),
+    flows,
+  };
 }
 
-/** DART 에서 온 값 */
+/** DART 에서 온 값: 최근 공시(우선주는 보통주 회사의 공시) */
 export interface DartInfo {
-  /** 보통주 재무. 우선주는 null(PER·PBR 을 싣지 않는다) */
-  fin: Financials | null;
-  /** 이 종목(보통주 또는 우선주)의 주당 현금배당금(원) */
-  dps: number | null;
   disc: readonly Disclosure[];
 }
 
-export const NO_DART: DartInfo = { fin: null, dps: null, disc: [] };
+export const NO_DART: DartInfo = { disc: [] };
 
 export interface StockInput {
   listing: ListingRow;
@@ -268,13 +278,6 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     pair = { id: pairId, name: def.name, ret: ret === null ? null : round(ret, 4), bucket, ...stat, years: STAT_YEARS };
   }
 
-  // 시가총액(억 원)을 원으로 바꿔 DART 금액과 견준다. 적자·자본잠식이면 싣지 않는다
-  const capWon = listing.cap * 1e8;
-  const fin = dart.fin;
-  const per = fin && fin.ni !== null && fin.ni > 0 ? round(capWon / fin.ni, 2) : null;
-  const pbr = fin && fin.equity !== null && fin.equity > 0 ? round(capWon / fin.equity, 2) : null;
-  const div = dart.dps !== null && dart.dps > 0 ? round((dart.dps / listing.price) * 100, 2) : dart.dps === 0 ? 0 : null;
-
   const yearAgo = kr.length > 0 ? closeAsOf(kr, addDays(asOf, -365)) : null;
   const y1 = yearAgo !== null && kr[0].d <= addDays(asOf, -365) ? round(listing.price / yearAgo - 1, 4) : null;
 
@@ -290,10 +293,9 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     rank: listing.rank,
     hi52: fundamentals.hi52,
     lo52: fundamentals.lo52,
-    per: per !== null && per < 10000 ? per : null,
-    pbr: pbr !== null && pbr < 1000 ? pbr : null,
-    div,
-    basis: fin && (per !== null || pbr !== null) ? fin.basis : null,
+    per: fundamentals.per,
+    pbr: fundamentals.pbr,
+    div: fundamentals.div,
     y1,
     chart: kr.slice(-CHART_DAYS).map((bar) => round(bar.c, 2)),
     flows: fundamentals.flows,

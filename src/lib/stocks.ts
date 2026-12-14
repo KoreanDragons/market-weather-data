@@ -80,8 +80,6 @@ export interface StockDetail {
   pbr: number | null;
   /** 배당수익률(%) 3.36 = 3.36% */
   div: number | null;
-  /** PER·PBR 을 계산한 재무의 기준('2026년 3분기'). 없으면 null */
-  basis: string | null;
   /** 1년 전 종가보다 등락 */
   y1: number | null;
   /** 최근 1년 종가(오래된 것부터) */
@@ -188,9 +186,7 @@ function parsePair(value: unknown): PairInfo | null {
 export function parseStockDetail(value: unknown): StockDetail | null {
   if (!isObject(value) || value.v !== 1) return null;
   const { c, n, m, asOf, p, r, cap, rank, hi52, lo52, per, pbr, div, y1, chart, flows, pair } = value;
-  const basis = value.basis ?? null;
   const disc = value.disc ?? [];
-  if (!(basis === null || isName(basis, 20))) return null;
   if (!Array.isArray(disc) || disc.length > 10) return null;
   const parsedDisc: Notice[] = [];
   for (const raw of disc) {
@@ -226,7 +222,6 @@ export function parseStockDetail(value: unknown): StockDetail | null {
     per: per as number | null,
     pbr: pbr as number | null,
     div: div as number | null,
-    basis: basis as string | null,
     y1: y1 as number | null,
     chart: chart as number[],
     flows: parsedFlows,
