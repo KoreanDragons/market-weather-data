@@ -6,7 +6,7 @@ import { corpMapOf, disclosuresOf, unzipFirst } from './dart-calc.ts';
 
 const BASE = 'https://opendart.fss.or.kr/api';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const MIN_GAP_MS = 400;
+const MIN_GAP_MS = 250;
 /** 연결이 이만큼 연달아 끊기면 막힌 것으로 본다 */
 const MAX_NETWORK_FAILS = 4;
 
@@ -63,9 +63,9 @@ async function call(path, params, key) {
   throw lastError;
 }
 
-/** 종목코드 → 고유번호 */
+/** 종목코드 → 고유번호. 묶음이 3.6MB 라 GitHub 러너(미국)에서는 3분 넘게 걸린다(2026-12-15 잰 값: 18KB/s) */
 export async function fetchCorpMap(key) {
-  const response = await throttled(() => fetch(`${BASE}/corpCode.xml?crtfc_key=${key}`, { signal: AbortSignal.timeout(60_000) }));
+  const response = await throttled(() => fetch(`${BASE}/corpCode.xml?crtfc_key=${key}`, { signal: AbortSignal.timeout(300_000) }));
   if (!response.ok) throw new Error(`corpCode HTTP ${response.status}`);
   const xml = unzipFirst(new Uint8Array(await response.arrayBuffer())).toString('utf8');
   const map = corpMapOf(xml);

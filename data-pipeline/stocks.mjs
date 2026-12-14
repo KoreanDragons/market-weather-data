@@ -10,7 +10,8 @@
 // 매번 전부 받지 않는다. --cache 폴더(GitHub Actions 캐시)에 쌓아 두고 바뀐 것만 받는다.
 // - 일봉: 처음 한 번 5년 치. 그 뒤에는 목록의 종가를 이어 붙이고, 전일 종가가 어긋나면(액면분할 등) 다시 받는다
 // - 52주·순매수: 종가 날짜가 바뀌었을 때만
-// - 재무: 6일마다 / 배당: 종목마다 30일마다 / 공시: 돌 때마다 지난번 뒤로
+// - 재무: 6일마다 / 지배주주 몫: 새 보고서가 나온 회사만 / 배당: 종목마다 30일마다 / 공시: 돌 때마다 지난번 뒤로
+// - DART 는 한 번에 22분까지만 쓰고, 연결 재무제표·배당은 각 10분까지만 받는다(처음 채우는 데 하루쯤 걸린다)
 // 처음 캐시를 채우는 날은 오래 걸리므로 --budget(기본 30분)이 지나면 남은 종목은 다음 번에 받는다.
 // 장 마감 뒤(16:35 KST)에 돌면 그날 종가가 들어가고, 아침(06:40 KST)에 돌면 간밤 미국장 등락이 붙는다.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -122,6 +123,8 @@ if (!key) {
   console.warn('OPEN_DART_API_KEY 가 없어 재무·배당·공시를 새로 받지 않는다');
 } else {
   try {
+    // DART 는 22분까지만 쓴다(네이버 일봉·수급에 시간을 남긴다). 러너에서는 호출 하나에 0.8초쯤 걸린다
+    const dartDeadline = Math.min(deadline - 8 * 60_000, Date.now() + 22 * 60_000);
     if (!dart.corp || ageDays(dart.corp.at) > 7) dart.corp = { at: new Date(nowMs).toISOString(), map: await fetchCorpMap(key) };
     const commons = universe.map(({ row }) => row.code).filter((code) => corpOf(code));
 
@@ -158,7 +161,7 @@ if (!key) {
     }
 
     // 지배기업 소유주 몫: 회사마다 연간·최근 분기 연결 전체 재무제표. 새 보고서가 나왔을 때만 받는다. 10분까지만 쓴다
-    const ownDeadline = Math.min(deadline, Date.now() + 10 * 60_000);
+    const ownDeadline = Math.min(dartDeadline, Date.now() + 10 * 60_000);
     const wanted = (code) => {
       const fin = dart.fin.data[code];
       return fin?.cfs ? [`${fin.annualYear}-11011`, fin.latest].filter(Boolean) : [];
@@ -185,16 +188,16 @@ if (!key) {
     });
     dartLog.push(`지배주주 몫 ${ownDone}/${ownDue.length}`);
 
-    // 공시: 지난번 받은 날부터 오늘까지(처음이면 최근 90일)
+    // 공시: 지난번 받은 날부터 오늘까지(처음이면 최근 45일. 하루 700건쯤이라 100건씩 한 쪽)
     const today = kstDay(nowMs);
-    const from = dart.disc.until && dart.disc.until > addDays(today, -85) ? dart.disc.until : addDays(today, -90);
+    const from = dart.disc.until && dart.disc.until > addDays(today, -85) ? dart.disc.until : addDays(today, -45);
     const added = await fetchDisclosures(ymd(from), ymd(today), key);
     for (const [code, items] of Object.entries(added)) dart.disc.data[code] = mergeDisclosures(dart.disc.data[code], items);
     dart.disc.until = today;
     dartLog.push(`공시 ${from}~${today} ${Object.keys(added).length}개 회사`);
 
     // 배당: 종목마다 30일에 한 번. 시간을 10분까지만 쓴다(처음엔 며칠에 나눠 채운다)
-    const divDeadline = Math.min(deadline, Date.now() + 10 * 60_000);
+    const divDeadline = Math.min(dartDeadline, Date.now() + 10 * 60_000);
     const due = commons.filter((code) => ageDays(dart.div[code]?.at) > 30);
     let done = 0;
     await pool(due, 1, async (code) => {
