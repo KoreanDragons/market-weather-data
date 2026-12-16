@@ -89,6 +89,46 @@ export interface StockDetail {
   /** 최근 공시(DART), 최근 것부터 */
   disc: Notice[];
   pair: PairInfo | null;
+  /** 그날 거래대금(억 원). 모르면 null */
+  tv: number | null;
+  /** 외국인 보유 비율(%) 45.64 = 45.64%. 모르면 null */
+  fr: number | null;
+  /** 주당순이익·주당순자산·주당배당금(원). 모르면 null */
+  eps: number | null;
+  bps: number | null;
+  dps: number | null;
+  /** 기간별 등락(소수): 1주·1달·3달·6달 전 종가보다. 그만큼 일봉이 없으면 null */
+  rets: PeriodRets;
+  /** 네이버 증권 종목 뉴스, 최근 것부터 */
+  news: NewsItem[];
+  /** 뉴스를 모은 시각(ISO). 모으지 못했으면 null */
+  newsAt: string | null;
+}
+
+export interface PeriodRets {
+  w1: number | null;
+  m1: number | null;
+  m3: number | null;
+  m6: number | null;
+}
+
+export const NO_RETS: PeriodRets = { w1: null, m1: null, m3: null, m6: null };
+
+/** 뉴스 하나 */
+export interface NewsItem {
+  /** 제목(네이버가 줄인 제목은 … 로 끝난다) */
+  t: string;
+  /** 언론사 */
+  o: string;
+  /** 쓴 시각(한국 시간) 'YYYY-MM-DDTHH:mm' */
+  at: string;
+  /** 네이버 뉴스 기사 번호 '<언론사 3자리>/<기사 10자리>' */
+  u: string;
+}
+
+/** 기사 주소. 네이버 뉴스 모바일 */
+export function newsUrl(item: NewsItem): string {
+  return `https://n.news.naver.com/mnews/article/${item.u}`;
 }
 
 /** 공시 하나: 보고서 이름과 접수일 */
@@ -207,6 +247,24 @@ export function parseStockDetail(value: unknown): StockDetail | null {
   }
   const parsedPair = pair === null ? null : parsePair(pair);
   if (pair !== null && !parsedPair) return null;
+  // 12/16 에 더한 값들. 그 전 파일에는 없으니 빠져 있으면 비운다
+  const extra = { tv: value.tv ?? null, fr: value.fr ?? null, eps: value.eps ?? null, bps: value.bps ?? null, dps: value.dps ?? null };
+  if (!Object.values(extra).every(isNumOrNull)) return null;
+  const rawRets = value.rets ?? NO_RETS;
+  if (!isObject(rawRets)) return null;
+  const rets = { w1: rawRets.w1 ?? null, m1: rawRets.m1 ?? null, m3: rawRets.m3 ?? null, m6: rawRets.m6 ?? null };
+  if (!Object.values(rets).every((x) => x === null || isRet(x))) return null;
+  const news = value.news ?? [];
+  if (!Array.isArray(news) || news.length > 10) return null;
+  const parsedNews: NewsItem[] = [];
+  for (const raw of news) {
+    if (!isObject(raw) || !isName(raw.t, 100) || !isName(raw.o, 20)) return null;
+    if (typeof raw.at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw.at)) return null;
+    if (typeof raw.u !== 'string' || !/^\d{3}\/\d{10}$/.test(raw.u)) return null;
+    parsedNews.push({ t: raw.t, o: raw.o, at: raw.at, u: raw.u });
+  }
+  const newsAt = value.newsAt ?? null;
+  if (!(newsAt === null || (typeof newsAt === 'string' && Number.isFinite(Date.parse(newsAt))))) return null;
   return {
     v: 1,
     c,
@@ -227,6 +285,14 @@ export function parseStockDetail(value: unknown): StockDetail | null {
     flows: parsedFlows,
     disc: parsedDisc,
     pair: parsedPair,
+    tv: extra.tv as number | null,
+    fr: extra.fr as number | null,
+    eps: extra.eps as number | null,
+    bps: extra.bps as number | null,
+    dps: extra.dps as number | null,
+    rets: rets as PeriodRets,
+    news: parsedNews,
+    newsAt: newsAt as string | null,
   };
 }
 
@@ -304,4 +370,26 @@ export function flowDays(flows: readonly Flow[], who: 'f' | 'o' | 'i'): { buy: n
     else if (flow[who] < 0) sell += 1;
   }
   return { buy, sell, n: flows.length };
+}
+
+/** 뉴스 시각을 말로: 1시간 안 '방금', 하루 안 'N시간 전', 그 밖 '12/9' */
+export function newsTimeText(at: string, nowMs: number): string {
+  const ms = Date.parse(`${at}:00+09:00`);
+  if (!Number.isFinite(ms)) return '';
+  const hours = Math.floor((nowMs - ms) / 3600_000);
+  if (hours < 1) return '방금';
+  if (hours < 24) return `${hours}시간 전`;
+  const [, m, d] = at.slice(0, 10).split('-').map(Number);
+  return `${m}/${d}`;
+}
+
+/** 모은 시각을 말로: 오늘이면 '오후 9시', 아니면 '12/16 오후 9시' */
+export function hourText(iso: string, nowMs: number): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const at = new Date(ms + 9 * 3600_000);
+  const hour = at.getUTCHours();
+  const time = `${hour < 12 ? '오전' : '오후'} ${hour % 12 === 0 ? 12 : hour % 12}시`;
+  const sameDay = at.toISOString().slice(0, 10) === new Date(nowMs + 9 * 3600_000).toISOString().slice(0, 10);
+  return sameDay ? time : `${at.getUTCMonth() + 1}/${at.getUTCDate()} ${time}`;
 }

@@ -5,7 +5,8 @@
 import { bucketOf } from '../src/lib/forecast.ts';
 import { addDays, lastWeekdayOnOrBefore } from '../src/lib/kst.ts';
 import type { Day } from '../src/lib/kst.ts';
-import type { Flow, Market, PairInfo, StockDetail, StockRow } from '../src/lib/stocks.ts';
+import { NO_RETS } from '../src/lib/stocks.ts';
+import type { Flow, Market, NewsItem, PairInfo, PeriodRets, StockDetail, StockRow } from '../src/lib/stocks.ts';
 import { closeAsOf, nextTradingDay, overnightRet, usBarFinalMs } from './calc.ts';
 import type { Bar } from './calc.ts';
 import { distinctDisclosures } from './dart-calc.ts';
@@ -169,6 +170,8 @@ export interface ListingRow {
   cap: number;
   /** 그 시장 안 순위 */
   rank: number;
+  /** 그날 거래대금(억 원). 모르면 null */
+  tv: number | null;
 }
 
 /** 네이버 시가총액 순위 응답의 종목 한 줄을 읽는다. 주식이 아니거나 값이 빠졌으면 null */
@@ -183,7 +186,10 @@ export function listingRow(raw: unknown, market: Market, rank: number): ListingR
   const ratio = naverNumber(item.fluctuationsRatio);
   const cap = naverNumber(item.marketValue);
   if (price === null || price <= 0 || ratio === null || cap === null || cap <= 0) return null;
-  return { code, name: name.slice(0, 40), market, price, ret: Math.round(ratio * 100) / 10000, cap, rank };
+  // 거래대금은 백만 원 단위로 온다
+  const tradingValue = naverNumber(item.accumulatedTradingValue);
+  const tv = tradingValue !== null && tradingValue >= 0 ? Math.round(tradingValue) / 100 : null;
+  return { code, name: name.slice(0, 40), market, price, ret: Math.round(ratio * 100) / 10000, cap, rank, tv };
 }
 
 /** 네이버 종목 통합 정보에서 쓸 값 */
@@ -196,9 +202,15 @@ export interface Fundamentals {
   hi52: number | null;
   lo52: number | null;
   flows: Flow[];
+  /** 주당순이익·주당순자산·주당배당금(원) */
+  eps: number | null;
+  bps: number | null;
+  dps: number | null;
+  /** 외국인 보유 비율(%). 가장 최근 거래일 값 */
+  fr: number | null;
 }
 
-export const NO_FUNDAMENTALS: Fundamentals = { per: null, pbr: null, div: null, hi52: null, lo52: null, flows: [] };
+export const NO_FUNDAMENTALS: Fundamentals = { per: null, pbr: null, div: null, hi52: null, lo52: null, flows: [], eps: null, bps: null, dps: null, fr: null };
 
 /** 네이버 종목 통합 정보(api/stock/<코드>/integration) 응답을 읽는다 */
 export function fundamentalsOf(raw: unknown): Fundamentals {
@@ -213,7 +225,11 @@ export function fundamentalsOf(raw: unknown): Fundamentals {
     }
   }
   const flows: Flow[] = [];
+  let fr: number | null = null;
   if (Array.isArray(json.dealTrendInfos)) {
+    const first = json.dealTrendInfos[0] as Record<string, unknown> | undefined;
+    const ratio = naverNumber(first?.foreignerHoldRatio);
+    fr = ratio !== null && ratio >= 0 && ratio <= 100 ? ratio : null;
     for (const deal of json.dealTrendInfos.slice(0, 5)) {
       if (typeof deal !== 'object' || deal === null) continue;
       const row = deal as Record<string, unknown>;
@@ -226,6 +242,7 @@ export function fundamentalsOf(raw: unknown): Fundamentals {
   }
   const per = naverNumber(infos.get('per'));
   const pbr = naverNumber(infos.get('pbr'));
+  const dps = naverNumber(infos.get('dividend'));
   return {
     per: per !== null && per > 0 && per < 10000 ? per : null,
     pbr: pbr !== null && pbr > 0 && pbr < 1000 ? pbr : null,
@@ -233,6 +250,10 @@ export function fundamentalsOf(raw: unknown): Fundamentals {
     hi52: naverNumber(infos.get('highPriceOf52Weeks')),
     lo52: naverNumber(infos.get('lowPriceOf52Weeks')),
     flows,
+    eps: naverNumber(infos.get('eps')),
+    bps: naverNumber(infos.get('bps')),
+    dps: dps !== null && dps >= 0 ? dps : null,
+    fr,
   };
 }
 
@@ -245,6 +266,8 @@ export const NO_DART: DartInfo = { disc: [] };
 
 export interface StockInput {
   listing: ListingRow;
+  /** 종목 뉴스와 모은 시각. 모으지 못했으면 { news: [], at: null } */
+  news?: { news: readonly NewsItem[]; at: string | null };
   asOf: Day;
   /** 확정된 한국 일봉(야후). 받지 못했으면 빈 목록 */
   bars: readonly Bar[];
@@ -261,6 +284,7 @@ const round = (value: number, digits: number) => Math.round(value * 10 ** digits
 /** 종목 하나의 상세와 목록 한 줄을 만든다 */
 export function buildStock(input: StockInput): { row: StockRow; detail: StockDetail } {
   const { listing, asOf, bars, fundamentals, dart, usById, nowMs, holidays } = input;
+  const news = input.news ?? { news: [], at: null };
   // 야후 일봉이 하루 늦으면 네이버 종가를 마지막 날로 붙인다. 같은 날이면 네이버 값으로 바꾼다
   const kr = bars.filter((bar) => bar.d <= asOf).slice();
   if (kr.length > 0 && kr[kr.length - 1].d === asOf) kr[kr.length - 1] = { d: asOf, c: listing.price };
@@ -281,6 +305,7 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
 
   const yearAgo = kr.length > 0 ? closeAsOf(kr, addDays(asOf, -365)) : null;
   const y1 = yearAgo !== null && kr[0].d <= addDays(asOf, -365) ? round(listing.price / yearAgo - 1, 4) : null;
+  const rets = periodRets(kr, asOf, listing.price);
 
   const detail: StockDetail = {
     v: 1,
@@ -302,6 +327,14 @@ export function buildStock(input: StockInput): { row: StockRow; detail: StockDet
     flows: fundamentals.flows,
     disc: distinctDisclosures(dart.disc).map(({ t, d }) => ({ t, d })),
     pair,
+    tv: listing.tv,
+    fr: fundamentals.fr,
+    eps: fundamentals.eps,
+    bps: fundamentals.bps,
+    dps: fundamentals.dps,
+    rets,
+    news: news.news.slice(),
+    newsAt: news.at,
   };
   const row: StockRow = {
     c: listing.code,
@@ -349,4 +382,76 @@ export function mergeBars(a: readonly Bar[], b: readonly Bar[], since: Day): Bar
   const byDay = new Map<Day, number>();
   for (const bar of [...a, ...b]) if (bar.d >= since) byDay.set(bar.d, bar.c);
   return [...byDay.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([d, c]) => ({ d, c }));
+}
+
+/** 1주·1달·3달·6달 전(달력 날짜) 종가보다 오늘 종가가 얼마나 움직였나. 그날보다 오래된 일봉이 없으면 null */
+export function periodRets(kr: readonly Bar[], asOf: Day, price: number): PeriodRets {
+  if (kr.length === 0) return NO_RETS;
+  const at = (days: number): number | null => {
+    const day = addDays(asOf, -days);
+    if (kr[0].d > day) return null;
+    const close = closeAsOf(kr, day);
+    if (close === null || !(close > 0)) return null;
+    const ret = round(price / close - 1, 4);
+    return Math.abs(ret) < 50 ? ret : null;
+  };
+  return { w1: at(7), m1: at(30), m3: at(91), m6: at(182) };
+}
+
+/** 뉴스를 몇 개 싣나 */
+export const NEWS_COUNT = 5;
+/** 이보다 오래된 뉴스는 싣지 않는다(일) */
+export const NEWS_MAX_AGE_DAYS = 60;
+
+const ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', middot: '·', hellip: '…', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”' };
+
+/** 네이버 뉴스 제목의 HTML 문자 참조와 태그를 푼다 */
+export function plainTitle(text: string): string {
+  return text
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
+      if (name[0] === '#') {
+        const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+        return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+      }
+      return ENTITIES[name.toLowerCase()] ?? whole;
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s*\.{3}$/, '…');
+}
+
+/**
+ * 네이버 증권 종목 뉴스(api/news/stock/<코드>) 응답에서 실을 뉴스를 고른다.
+ * 제목에 회사 이름이 든 기사를 먼저 고르고, 모자라면 나머지 최근 기사로 채운 뒤 최근 것부터 놓는다.
+ * 같은 제목은 하나만, NEWS_MAX_AGE_DAYS 보다 오래된 기사는 뺀다.
+ */
+export function newsOf(raw: unknown, name: string, nowMs: number, count = NEWS_COUNT): NewsItem[] {
+  if (!Array.isArray(raw)) return [];
+  const oldest = new Date(nowMs + 9 * 3600_000 - NEWS_MAX_AGE_DAYS * 86400_000).toISOString().slice(0, 16);
+  const seen = new Set<string>();
+  const all: NewsItem[] = [];
+  for (const group of raw) {
+    const items = typeof group === 'object' && group !== null ? (group as { items?: unknown }).items : null;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (typeof item !== 'object' || item === null) continue;
+      const { officeId, articleId, officeName, datetime, title, titleFull } = item as Record<string, unknown>;
+      if (typeof officeId !== 'string' || !/^\d{3}$/.test(officeId) || typeof articleId !== 'string' || !/^\d{10}$/.test(articleId)) continue;
+      if (typeof datetime !== 'string' || !/^\d{12}$/.test(datetime) || typeof officeName !== 'string') continue;
+      const rawTitle = typeof titleFull === 'string' && titleFull.length > 0 ? titleFull : title;
+      if (typeof rawTitle !== 'string') continue;
+      const t = plainTitle(rawTitle).slice(0, 100);
+      const o = officeName.trim().slice(0, 20);
+      const at = `${datetime.slice(0, 4)}-${datetime.slice(4, 6)}-${datetime.slice(6, 8)}T${datetime.slice(8, 10)}:${datetime.slice(10, 12)}`;
+      if (t.length === 0 || o.length === 0 || at < oldest || seen.has(t)) continue;
+      seen.add(t);
+      all.push({ t, o, at, u: `${officeId}/${articleId}` });
+    }
+  }
+  all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const key = name.replace(/\s+/g, '');
+  const named = all.filter((item) => key.length > 0 && item.t.replace(/\s+/g, '').includes(key));
+  const picked = [...named, ...all.filter((item) => !named.includes(item))].slice(0, count);
+  return picked.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }

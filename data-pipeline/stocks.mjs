@@ -3,13 +3,15 @@
 // 코스피·코스닥 전 종목(ETF·ETN·리츠 제외)의 <폴더>/stocks.json 과 <폴더>/s/<코드>.json 을 쓴다.
 //
 // 어디서 무엇을 받나
-// - 네이버 증권: 전 종목 목록과 종가, 일봉(차트·1년 수익률·간밤 짝 지표 통계), PER·PBR·배당수익률, 52주 범위, 투자자별 순매수
+// - 네이버 증권: 전 종목 목록과 종가·거래대금, 일봉(차트·기간별 등락·간밤 짝 지표 통계), PER·PBR·배당(주당 값 포함), 52주 범위,
+//   외국인 보유 비율, 투자자별 순매수, 종목 뉴스
 // - 금융감독원 DART(OPEN_DART_API_KEY): 최근 공시
 // - 야후: 짝 지표 후보인 미국 지수·종목의 일봉
 //
 // 매번 전부 받지 않는다. --cache 폴더(GitHub Actions 캐시)에 쌓아 두고 바뀐 것만 받는다.
 // - 일봉: 처음 한 번 5년 치. 그 뒤에는 목록의 종가를 이어 붙이고, 전일 종가가 어긋나면(액면분할 등) 다시 받는다
 // - PER·PBR·배당·52주·순매수(종목 통합 정보): 종가 날짜가 바뀌었을 때만
+// - 뉴스: 돌 때마다(저녁·아침). 지난번 받은 지 NEWS_FRESH_MS 가 안 됐으면 그대로 쓴다. 못 받으면 지난 뉴스를 쓴다
 // - 공시: 돌 때마다 지난번 받은 날부터
 // 처음 캐시를 채우는 날은 오래 걸리므로 --budget(기본 30분)이 지나면 남은 종목은 다음 번에 받는다.
 // 장 마감 뒤(16:35 KST)에 돌면 그날 종가가 들어가고, 아침(06:40 KST)에 돌면 간밤 미국장 등락이 붙는다.
@@ -20,8 +22,8 @@ import path from 'node:path';
 import { finalBars, nextTradingDay, usBarFinalMs } from './calc.ts';
 import { commonCodeOf, mergeDisclosures } from './dart-calc.ts';
 import { dartKey, fetchDisclosures } from './dart.mjs';
-import { fetchHistory, fetchIntegration, fetchListing } from './naver.mjs';
-import { buildStock, fundamentalsOf, historyNeed, mergeBars, NO_FUNDAMENTALS, overnightAfter, PAIRS, prevTradingDay, STAT_YEARS } from './stocks-calc.ts';
+import { fetchHistory, fetchIntegration, fetchListing, fetchNews } from './naver.mjs';
+import { buildStock, fundamentalsOf, historyNeed, mergeBars, newsOf, NO_FUNDAMENTALS, overnightAfter, PAIRS, prevTradingDay, STAT_YEARS } from './stocks-calc.ts';
 import { addDays, kstDay } from '../src/lib/kst.ts';
 import { parseStockDetail, parseStockList } from '../src/lib/stocks.ts';
 import { fetchBars } from './yahoo.mjs';
@@ -31,6 +33,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const NAVER_CONCURRENCY = 4;
 /** 받으려다 실패한 비율이 이보다 크면 파일을 쓰지 않는다(앱은 지난 파일을 계속 본다) */
 const MAX_FAIL_SHARE = 0.2;
+/** 뉴스를 받은 지 이만큼이 안 됐으면 다시 받지 않는다(같은 날 다시 돌릴 때) */
+const NEWS_FRESH_MS = 2 * 3600_000;
 
 function argOf(name) {
   const index = process.argv.indexOf(name);
@@ -143,6 +147,11 @@ function dartInfoOf(code) {
 // 4. 종목마다 일봉과 52주·순매수(네이버). 쌓아 둔 것을 쓰고 모자란 것만 받는다
 const naverFile = path.join(cacheDir, 'naver.json');
 const naverInfo = await readJson(naverFile, {});
+const newsFile = path.join(cacheDir, 'news.json');
+const newsCache = await readJson(newsFile, {});
+const listingByCode = new Map(universe.map(({ row }) => [row.code, row]));
+let newsTried = 0;
+let newsFailed = 0;
 let tried = 0;
 let failed = 0;
 let skipped = 0;
@@ -179,11 +188,11 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
   }
 
   let info = naverInfo[row.code];
-  // v2: PER·PBR·배당을 함께 쌓는다(그 전 판은 52주·수급만 있었다)
-  if ((info?.at !== asOf || info?.v !== 2) && timeLeft() > 0) {
+  // v3: 주당 값(EPS·BPS·주당배당금)과 외국인 보유 비율을 더했다(v2 는 PER·PBR·배당까지)
+  if ((info?.at !== asOf || info?.v !== 3) && timeLeft() > 0) {
     tried += 1;
     try {
-      info = { v: 2, at: asOf, ...fundamentalsOf(await fetchIntegration(row.code)) };
+      info = { v: 3, at: asOf, ...fundamentalsOf(await fetchIntegration(row.code)) };
       naverInfo[row.code] = info;
       fetched = true;
     } catch (error) {
@@ -191,11 +200,42 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
       console.warn(`${row.name}(${row.code}) 종목 정보를 받지 못했다: ${error.message ?? error}`);
     }
   }
+  // 뉴스. 우선주(005935)는 뉴스가 없으면 보통주(005930)의 뉴스를 쓴다(이름도 보통주 이름으로 고른다)
+  let news = newsCache[row.code];
+  if (!(news && nowMs - Date.parse(news.at) < NEWS_FRESH_MS) && timeLeft() > 0) {
+    newsTried += 1;
+    try {
+      let items = newsOf(await fetchNews(row.code), row.name, nowMs);
+      const parent = commonCodeOf(row.code);
+      const parentRow = parent && parent !== row.code ? listingByCode.get(parent) : null;
+      if (items.length === 0 && parentRow) items = newsOf(await fetchNews(parent), parentRow.name, nowMs);
+      news = { at: new Date(nowMs).toISOString(), items };
+      newsCache[row.code] = news;
+      fetched = true;
+    } catch (error) {
+      newsFailed += 1;
+      if (newsFailed <= 20) console.warn(`${row.name}(${row.code}) 뉴스를 받지 못했다: ${error.message ?? error}`);
+    }
+  }
   if (fetched) await sleep(100);
-  const fundamentals = info?.v === 2 ? { per: info.per, pbr: info.pbr, div: info.div, hi52: info.hi52, lo52: info.lo52, flows: info.flows } : NO_FUNDAMENTALS;
-  return buildStock({ listing: row, asOf, bars, fundamentals, dart: dartInfoOf(row.code), usById, nowMs, holidays });
+  const fundamentals =
+    info?.v === 3
+      ? { per: info.per, pbr: info.pbr, div: info.div, hi52: info.hi52, lo52: info.lo52, flows: info.flows, eps: info.eps, bps: info.bps, dps: info.dps, fr: info.fr }
+      : NO_FUNDAMENTALS;
+  return buildStock({
+    listing: row,
+    asOf,
+    bars,
+    fundamentals,
+    dart: dartInfoOf(row.code),
+    news: news ? { news: news.items, at: news.at } : undefined,
+    usById,
+    nowMs,
+    holidays,
+  });
 });
 await writeFile(naverFile, `${JSON.stringify(naverInfo)}\n`);
+await writeFile(newsFile, `${JSON.stringify(newsCache)}\n`);
 if (tried >= 50 && failed > tried * MAX_FAIL_SHARE) throw new Error(`네이버에서 ${failed}/${tried}번 받지 못했다`);
 
 // 5. 검사하고 쓴다. 앱이 받을 수 없는 파일은 올리지 않는다
@@ -218,6 +258,7 @@ console.log(
   [
     `종가 날짜 ${asOf} · 다음 장 ${nextTradingDay(asOf, holidays)} · 간밤 미국장 ${usDate ?? '아직'}`,
     `종목 ${list.length}개 · 받기 ${tried}번(실패 ${failed}) · 시간이 모자라 미룬 일봉 ${skipped}`,
+    `뉴스 받기 ${newsTried}번(실패 ${newsFailed}) · 뉴스 있음 ${count((d) => d.news.length > 0)} · 외국인 비율 ${count((d) => d.fr !== null)} · 1달 등락 ${count((d) => d.rets.m1 !== null)}`,
     `차트 있음 ${count((d) => d.chart.length > 1)} · 짝 지표 ${count((d) => d.pair)} · PER ${count((d) => d.per !== null)} · PBR ${count((d) => d.pbr !== null)} · 배당 ${count((d) => d.div !== null)} · 공시 ${count((d) => d.disc.length > 0)}`,
     dartLog.length > 0 ? `DART: ${dartLog.join(' · ')}` : 'DART: 새로 받지 않음',
   ].join('\n'),

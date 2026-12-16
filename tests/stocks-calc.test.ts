@@ -12,13 +12,16 @@ import {
   mergeBars,
   naverDay,
   naverNumber,
+  newsOf,
   overnightAfter,
   pairStat,
+  periodRets,
+  plainTitle,
   prevTradingDay,
   siseBars,
 } from '../data-pipeline/stocks-calc.ts';
 import { kstTimeMs } from '../src/lib/kst.ts';
-import { parseStockDetail } from '../src/lib/stocks.ts';
+import { hourText, newsTimeText, newsUrl, parseStockDetail } from '../src/lib/stocks.ts';
 
 const NONE = new Set<string>();
 
@@ -39,8 +42,10 @@ test('네이버 값 글자를 수로', () => {
 });
 
 test('시가총액 순위 한 줄: 주식만, 등락은 소수로', () => {
-  const raw = { stockEndType: 'stock', itemCode: '005930', stockName: '삼성전자', closePrice: '175,200', fluctuationsRatio: '-0.40', marketValue: '10,242,680' };
-  assert.deepEqual(listingRow(raw, 'KS', 1), { code: '005930', name: '삼성전자', market: 'KS', price: 175200, ret: -0.004, cap: 10242680, rank: 1 });
+  const raw = { stockEndType: 'stock', itemCode: '005930', stockName: '삼성전자', closePrice: '175,200', fluctuationsRatio: '-0.40', marketValue: '10,242,680', accumulatedTradingValue: '2,727,003' };
+  // 거래대금은 백만 원 단위 → 억 원
+  assert.deepEqual(listingRow(raw, 'KS', 1), { code: '005930', name: '삼성전자', market: 'KS', price: 175200, ret: -0.004, cap: 10242680, rank: 1, tv: 27270.03 });
+  assert.equal(listingRow({ ...raw, accumulatedTradingValue: '-' }, 'KS', 1)?.tv, null);
   assert.equal(listingRow({ ...raw, stockEndType: 'etf' }, 'KS', 1), null);
   assert.equal(listingRow({ ...raw, closePrice: '-' }, 'KS', 1), null);
 });
@@ -53,9 +58,13 @@ test('종목 정보: 적자 PER 은 싣지 않고, 수급은 최근 5일', () =>
       { code: 'dividendYieldRatio', value: '3.36%' },
       { code: 'highPriceOf52Weeks', value: '380,000' },
       { code: 'lowPriceOf52Weeks', value: '102,700' },
+      { code: 'eps', value: '-1,234원' },
+      { code: 'bps', value: '92,903원' },
+      { code: 'dividend', value: '5,913원' },
     ],
     dealTrendInfos: Array.from({ length: 7 }, (_, i) => ({
       bizdate: `202612${String(14 - i).padStart(2, '0')}`,
+      foreignerHoldRatio: i === 0 ? '45.64%' : '40.00%',
       foreignerPureBuyQuant: '+1,000',
       organPureBuyQuant: '-500',
       individualPureBuyQuant: '-500',
@@ -68,7 +77,12 @@ test('종목 정보: 적자 PER 은 싣지 않고, 수급은 최근 5일', () =>
   assert.equal(f.hi52, 380000);
   assert.equal(f.flows.length, 5);
   assert.deepEqual(f.flows[0], { d: '2026-12-14', f: 1000, o: -500, i: -500 });
+  assert.equal(f.eps, -1234); // 적자 회사는 EPS 가 음수로 남는다(화면에서 "적자"로 쓴다)
+  assert.equal(f.bps, 92903);
+  assert.equal(f.dps, 5913);
+  assert.equal(f.fr, 45.64); // 가장 최근 거래일 값
   assert.deepEqual(fundamentalsOf(null).flows, []);
+  assert.equal(fundamentalsOf(null).fr, null);
 });
 
 test('상관계수', () => {
@@ -124,10 +138,11 @@ test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙�
   const asOf = kr[kr.length - 1].d;
   const yahooLate = kr.slice(0, -1);
   const { row, detail } = buildStock({
-    listing: { code: '000660', name: 'SK하이닉스', market: 'KS', price: 1234, ret: 0.01, cap: 5000, rank: 2 },
+    listing: { code: '000660', name: 'SK하이닉스', market: 'KS', price: 1234, ret: 0.01, cap: 5000, rank: 2, tv: 12.5 },
     asOf,
     bars: yahooLate,
-    fundamentals: { per: 5, pbr: 2, div: 2, hi52: 2000, lo52: 1000, flows: [] },
+    fundamentals: { per: 5, pbr: 2, div: 2, hi52: 2000, lo52: 1000, flows: [], eps: 246.8, bps: 617, dps: 25, fr: 52.1 },
+    news: { news: [{ t: 'SK하이닉스, 새 공장', o: '매일경제', at: '2026-12-16T17:38', u: '009/0005778885' }], at: '2026-12-16T12:00:00.000Z' },
     dart: { disc: [{ t: '분기보고서 (2026.09)', d: '2026-11-14', no: '20261114000123' }] },
     usById: { mu: us },
     nowMs: kstTimeMs(asOf, 17),
@@ -142,7 +157,75 @@ test('종목 하나 만들기: 일봉이 하루 늦으면 목록 종가를 붙�
   assert.equal(detail.pbr, 2);
   assert.equal(detail.div, 2);
   assert.deepEqual(detail.disc, [{ t: '분기보고서 (2026.09)', d: '2026-11-14' }]);
-  assert.ok(parseStockDetail(JSON.parse(JSON.stringify(detail))));
+  assert.equal(detail.tv, 12.5);
+  assert.equal(detail.fr, 52.1);
+  assert.equal(detail.eps, 246.8);
+  assert.ok(detail.rets.w1 !== null && detail.rets.m6 !== null);
+  assert.equal(detail.news.length, 1);
+  const parsed = parseStockDetail(JSON.parse(JSON.stringify(detail)));
+  assert.ok(parsed);
+  assert.deepEqual(parsed.news, detail.news);
+  assert.deepEqual(parsed.rets, detail.rets);
+  // 12/16 전에 만든 파일(새 값이 없음)도 읽는다
+  const { tv, fr, eps, bps, dps, rets, news, newsAt, ...old } = JSON.parse(JSON.stringify(detail));
+  void [tv, fr, eps, bps, dps, rets, news, newsAt];
+  const oldParsed = parseStockDetail(old);
+  assert.ok(oldParsed);
+  assert.equal(oldParsed.tv, null);
+  assert.deepEqual(oldParsed.news, []);
+  assert.deepEqual(oldParsed.rets, { w1: null, m1: null, m3: null, m6: null });
+  // 기사 번호가 어긋나면(바깥 주소를 끼워 넣으려 하면) 받지 않는다
+  assert.equal(parseStockDetail({ ...JSON.parse(JSON.stringify(detail)), news: [{ t: 'x', o: 'y', at: '2026-12-16T17:38', u: 'evil.com/x' }] }), null);
+});
+
+test('기간별 등락: 그날 이전 일봉이 있어야 잰다', () => {
+  const kr = bars([
+    ['2026-06-01', 50],
+    ['2026-09-15', 80],
+    ['2026-11-16', 90],
+    ['2026-12-08', 95],
+    ['2026-12-16', 100],
+  ]);
+  const rets = periodRets(kr, '2026-12-16', 100);
+  assert.equal(rets.w1, 0.0526); // 12/9 이전 마지막 종가 95
+  assert.equal(rets.m1, 0.1111); // 11/16 종가 90
+  assert.equal(rets.m3, 0.25); // 9/16 이전 마지막 종가 80
+  assert.equal(rets.m6, 1); // 6/17 이전 마지막 종가 50
+  assert.equal(periodRets(kr.slice(2), '2026-12-16', 100).m3, null); // 3달 전 일봉이 없다
+  assert.deepEqual(periodRets([], '2026-12-16', 100), { w1: null, m1: null, m3: null, m6: null });
+});
+
+test('뉴스 제목 풀기와 고르기: 이름이 든 기사 먼저, 같은 제목·오래된 기사 빼기', () => {
+  assert.equal(plainTitle('&quot;펄어비스 붉은사막&quot;…전투 &amp; 콤보 <b>예술</b>의 ...'), '"펄어비스 붉은사막"…전투 & 콤보 예술의…');
+  assert.equal(plainTitle('P&#38;G 계열사'), 'P&G 계열사');
+  const item = (id: string, datetime: string, title: string) => ({ officeId: '009', articleId: id, officeName: '매일경제', datetime, title });
+  const raw = [
+    { total: 1, items: [item('0000000001', '202612162100', '반도체 시황 정리')] },
+    { total: 1, items: [item('0000000002', '202612161500', '카카오, 새 AI 서비스')] },
+    { total: 1, items: [item('0000000003', '202612161400', '카카오, 새 AI 서비스')] }, // 같은 제목
+    { total: 1, items: [item('0000000004', '202612151000', '플랫폼 업계 동향')] },
+    { total: 1, items: [item('0000000005', '202609010900', '카카오 옛 기사')] }, // 60일보다 오래됨
+    { total: 1, items: [{ ...item('0000000006', '202612161200', '주소 이상'), officeId: '../x' }] },
+  ];
+  const now = kstTimeMs('2026-12-16', 22);
+  const picked = newsOf(raw, '카카오', now, 2);
+  assert.deepEqual(
+    picked.map((news) => news.u),
+    ['009/0000000001', '009/0000000002'],
+  ); // 이름이 든 기사(2) 먼저 고르고, 남은 한 자리는 최근 기사(1). 놓는 순서는 최근 것부터
+  assert.equal(picked[1].at, '2026-12-16T15:00');
+  assert.equal(newsOf(raw, '카카오', now).length, 3);
+  assert.deepEqual(newsOf(null, '카카오', now), []);
+});
+
+test('뉴스 시각과 기사 주소', () => {
+  const now = kstTimeMs('2026-12-16', 22);
+  assert.equal(newsTimeText('2026-12-16T21:30', now), '방금');
+  assert.equal(newsTimeText('2026-12-16T17:38', now), '4시간 전');
+  assert.equal(newsTimeText('2026-12-14T09:00', now), '12/14');
+  assert.equal(hourText(new Date(kstTimeMs('2026-12-16', 21)).toISOString(), now), '오후 9시');
+  assert.equal(hourText(new Date(kstTimeMs('2026-12-16', 7)).toISOString(), kstTimeMs('2026-12-17', 8)), '12/16 오전 7시');
+  assert.equal(newsUrl({ t: 'x', o: 'y', at: '2026-12-16T17:38', u: '009/0005778885' }), 'https://n.news.naver.com/mnews/article/009/0005778885');
 });
 
 test('네이버 일봉 응답 읽기', () => {

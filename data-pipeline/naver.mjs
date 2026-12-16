@@ -1,5 +1,5 @@
 // 네이버 증권(공식 API 가 아닌 모바일 웹이 쓰는 주소)에서 시세를 받는다.
-// 시가총액 순위(전 종목 목록·종가), 종목 통합 정보(52주 범위·투자자별 순매수), 일봉(siseJson).
+// 시가총액 순위(전 종목 목록·종가), 종목 통합 정보(52주 범위·투자자별 순매수), 일봉(siseJson), 종목 뉴스.
 import { listingRow, naverNumber, siseBars } from './stocks-calc.ts';
 
 const HEADERS = { 'User-Agent': 'Mozilla/5.0' };
@@ -55,4 +55,9 @@ export async function fetchHistory(code, from, to) {
   return siseBars(
     await fetchText(`https://api.finance.naver.com/siseJson.naver?symbol=${code}&requestType=1&startTime=${from}&endTime=${to}&timeframe=day`),
   );
+}
+
+/** 종목 뉴스 목록(최근 것부터). 응답 그대로 돌려준다(고르기는 stocks-calc.ts 의 newsOf) */
+export function fetchNews(code) {
+  return fetchJson(`https://m.stock.naver.com/api/news/stock/${code}?pageSize=15&page=1`);
 }
