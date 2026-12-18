@@ -90,6 +90,14 @@ for (const { tradedAt } of listing) {
 }
 const asOf = [...dayCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 if (!asOf) throw new Error('종가 날짜를 알 수 없다');
+// 그날 장이 끝난 뒤(15:40)에 받은 값만 그날 종가다. 장 전(NXT 프리마켓 08:00~)이나 장중에는 목록이 오늘 날짜를 가리키지만
+// 값은 어제 종가(등락 0)나 장중 가격이다. 그때는 아무것도 쓰지 않고 앱이 지난 파일을 계속 보게 한다
+// (2026-12-18 08:17 실행이 전 종목을 "12/18 종가, 등락 0"으로 올렸다)
+const closedMs = Date.parse(`${asOf}T15:40:00+09:00`);
+if (nowMs < closedMs) {
+  console.log(`${asOf} 장이 아직 끝나지 않았다(15:40 전). 종목 파일을 만들지 않고 지난 파일을 그대로 둔다`);
+  process.exit(0);
+}
 // 큰 종목부터 처리한다(시간이 모자라면 작은 종목이 다음 번으로 밀린다)
 const universe = listing.sort((a, b) => b.row.cap - a.row.cap).slice(0, Math.min(listing.length, limit));
 const prevDay = prevTradingDay(asOf, holidays);
@@ -160,7 +168,8 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
   const hist = await readJson(histFile, { checked: null, bars: [] });
   let bars = hist.bars.map(([d, c]) => ({ d, c }));
   let fetched = false;
-  if (hist.checked !== asOf) {
+  // 장이 끝나기 전에 받아 둔 것(checkedAt 이 없거나 이르다)은 다시 본다
+  if (hist.checked !== asOf || !(hist.checkedAt >= closedMs)) {
     const need = historyNeed(bars, asOf, prevDay, prevClose);
     if (need !== 'ok' && timeLeft() <= 0) {
       skipped += 1;
@@ -179,7 +188,7 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
         }
         // 오늘 종가는 목록 값으로 붙인다(일봉 주소는 장 마감 직후 늦게 바뀐다)
         bars = mergeBars(bars, [{ d: asOf, c: row.price }], since);
-        await writeFile(histFile, JSON.stringify({ checked: asOf, bars: bars.map(({ d, c }) => [d, c]) }));
+        await writeFile(histFile, JSON.stringify({ checked: asOf, checkedAt: nowMs, bars: bars.map(({ d, c }) => [d, c]) }));
       } catch (error) {
         failed += 1;
         console.warn(`${row.name}(${row.code}) 일봉을 받지 못했다: ${error.message ?? error}`);
@@ -188,11 +197,12 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
   }
 
   let info = naverInfo[row.code];
-  // v3: 주당 값(EPS·BPS·주당배당금)과 외국인 보유 비율을 더했다(v2 는 PER·PBR·배당까지)
-  if ((info?.at !== asOf || info?.v !== 3) && timeLeft() > 0) {
+  // v3: 주당 값(EPS·BPS·주당배당금)과 외국인 보유 비율을 더했다(v2 는 PER·PBR·배당까지).
+  // ts: 받은 시각. 장이 끝나기 전에 받은 것은 그날 수급이 빠져 있어 다시 받는다
+  if ((info?.at !== asOf || info?.v !== 3 || !(info?.ts >= closedMs)) && timeLeft() > 0) {
     tried += 1;
     try {
-      info = { v: 3, at: asOf, ...fundamentalsOf(await fetchIntegration(row.code)) };
+      info = { v: 3, at: asOf, ts: nowMs, ...fundamentalsOf(await fetchIntegration(row.code)) };
       naverInfo[row.code] = info;
       fetched = true;
     } catch (error) {
