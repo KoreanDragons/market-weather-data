@@ -80,7 +80,15 @@ await mkdir(path.join(cacheDir, 'hist'), { recursive: true });
 
 // 1. 전 종목 목록과 종가
 const listing = [];
-for (const [category, market] of [['KOSPI', 'KS'], ['KOSDAQ', 'KQ']]) listing.push(...(await fetchListing(category, market)));
+const listedCodes = new Set();
+for (const [category, market] of [['KOSPI', 'KS'], ['KOSDAQ', 'KQ']]) {
+  // 순위가 받는 사이에 바뀌면 같은 종목이 두 쪽에 나온다(장중 실행이 이것으로 형식 검사에 걸렸다). 처음 것만 둔다
+  for (const item of await fetchListing(category, market)) {
+    if (listedCodes.has(item.row.code)) continue;
+    listedCodes.add(item.row.code);
+    listing.push(item);
+  }
+}
 if (listing.length < 1500) throw new Error(`종목 목록을 ${listing.length}개밖에 받지 못했다`);
 // 종가의 날짜: 가장 많은 종목이 가리키는 거래 시각의 날짜(한국 시간)
 const dayCount = new Map();
