@@ -1,5 +1,7 @@
 import { isDay } from './kst.ts';
 import type { Day } from './kst.ts';
+import { parseGroups, parseModel, parseMove } from './why.ts';
+import type { Groups, MarketMove, WhyModel } from './why.ts';
 
 /**
  * 종목 데이터 파일의 모양. data-pipeline/stocks.mjs 가 만들고 앱이 받는다.
@@ -24,6 +26,8 @@ export interface StockRow {
   pair: string | null;
   /** 짝 지표의 간밤 등락. 아직 미국장이 끝나지 않았거나 값이 없으면 null */
   pr: number | null;
+  /** 시장·업종을 따라가는 정도("왜 움직였나"). 없으면 null */
+  w: WhyModel | null;
 }
 
 export interface StockList {
@@ -35,6 +39,10 @@ export interface StockList {
   usDate: Day | null;
   /** 짝 지표 id → 이름 */
   pairs: Record<string, string>;
+  /** 업종 이름과 시가총액. 12/24 에 더했다. 없으면 null */
+  groups: Groups | null;
+  /** asOf 날의 업종별 등락과 오른·내린 종목 수. 없으면 null */
+  move: MarketMove | null;
   /** 시가총액 큰 순 */
   list: StockRow[];
 }
@@ -181,7 +189,7 @@ function parseRow(value: unknown, pairs: Record<string, string>): StockRow | nul
   if (!isCode(c) || !isName(n) || !isMarket(m) || !isPositive(p) || !isRet(r) || !isPositive(cap)) return null;
   if (pair !== null && !(isPairId(pair) && pairs[pair])) return null;
   if (pr !== null && !isRet(pr)) return null;
-  return { c, n, m, p, r, cap, pair, pr };
+  return { c, n, m, p, r, cap, pair, pr, w: parseModel(value.w) };
 }
 
 /** 받은 목록을 검사한다. 어긋난 줄은 빼고, 틀이 어긋나면 null */
@@ -203,7 +211,9 @@ export function parseStockList(value: unknown): StockList | null {
     list.push(row);
   }
   if (list.length === 0) return null;
-  return { v: 1, generatedAt: value.generatedAt, asOf: value.asOf, usDate: value.usDate, pairs, list };
+  const groups = parseGroups(value.groups);
+  const move = groups ? parseMove(value.move) : null;
+  return { v: 1, generatedAt: value.generatedAt, asOf: value.asOf, usDate: value.usDate, pairs, groups: move ? groups : null, move, list };
 }
 
 function parseFlow(value: unknown): Flow | null {

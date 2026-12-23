@@ -1,6 +1,7 @@
 // 네이버 증권(공식 API 가 아닌 모바일 웹이 쓰는 주소)에서 시세를 받는다.
 // 시가총액 순위(전 종목 목록·종가), 종목 통합 정보(52주 범위·투자자별 순매수), 일봉(siseJson), 종목 뉴스.
 import { listingRow, naverNumber, siseBars } from './stocks-calc.ts';
+import { NOT_GROUP } from './why-calc.ts';
 
 const HEADERS = { 'User-Agent': 'Mozilla/5.0' };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,6 +54,30 @@ export async function fetchIndexCloses(code = 'KOSPI') {
     .filter((bar) => /^\d{4}-\d{2}-\d{2}$/.test(bar.d) && bar.c !== null && bar.c > 0);
   if (bars.length < 20) throw new Error(`${code}: 지수 일봉이 ${bars.length}개뿐이다`);
   return bars.sort((a, b) => (a.d < b.d ? -1 : 1));
+}
+
+/**
+ * 네이버 업종 분류. names: 업종 id → 이름, of: 종목코드 → 업종 id.
+ * 요청이 백 번쯤이라 부르는 쪽(stocks.mjs)이 일주일에 한 번만 받는다.
+ */
+export async function fetchIndustries() {
+  const names = {};
+  const of = {};
+  const first = await fetchJson('https://m.stock.naver.com/api/stocks/industry?page=1&pageSize=100');
+  const groups = Array.isArray(first?.groups) ? first.groups : [];
+  if (groups.length < 50) throw new Error(`업종을 ${groups.length}개밖에 받지 못했다`);
+  for (const group of groups) {
+    const id = String(group.no);
+    // 기타(ETF·스팩 등)는 업종이 아니다
+    if (NOT_GROUP.has(id)) continue;
+    names[id] = String(group.name);
+    for (let page = 1; page <= Math.ceil(group.totalCount / 100); page += 1) {
+      const json = await fetchJson(`https://m.stock.naver.com/api/stocks/industry/${id}?page=${page}&pageSize=100`);
+      for (const stock of Array.isArray(json?.stocks) ? json.stocks : []) of[stock.itemCode] = id;
+      await sleep(80);
+    }
+  }
+  return { names, of };
 }
 
 /** 종목 통합 정보 */

@@ -22,10 +22,11 @@ import path from 'node:path';
 import { finalBars, nextTradingDay, usBarFinalMs } from './calc.ts';
 import { commonCodeOf, mergeDisclosures } from './dart-calc.ts';
 import { dartKey, fetchDisclosures } from './dart.mjs';
-import { fetchHistory, fetchIntegration, fetchListing, fetchNews } from './naver.mjs';
+import { fetchHistory, fetchIndustries, fetchIntegration, fetchListing, fetchNews } from './naver.mjs';
 import { buildStock, fundamentalsOf, historyNeed, mergeBars, newsOf, NO_FUNDAMENTALS, overnightAfter, PAIRS, prevTradingDay, STAT_YEARS } from './stocks-calc.ts';
 import { addDays, kstDay } from '../src/lib/kst.ts';
 import { parseStockDetail, parseStockList } from '../src/lib/stocks.ts';
+import { buildWhy } from './why-calc.ts';
 import { fetchBars } from './yahoo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,6 +36,8 @@ const NAVER_CONCURRENCY = 4;
 const MAX_FAIL_SHARE = 0.2;
 /** 뉴스를 받은 지 이만큼이 안 됐으면 다시 받지 않는다(같은 날 다시 돌릴 때) */
 const NEWS_FRESH_MS = 2 * 3600_000;
+/** 업종 분류는 거의 바뀌지 않는다. 이만큼 지나면 다시 받는다 */
+const INDUSTRY_FRESH_MS = 7 * 86400_000;
 
 function argOf(name) {
   const index = process.argv.indexOf(name);
@@ -171,6 +174,8 @@ let newsTried = 0;
 let newsFailed = 0;
 let tried = 0;
 let failed = 0;
+/** 종목 → 일봉. "왜 움직였나"를 만들 때 쓴다 */
+const barsOf = new Map();
 let skipped = 0;
 const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose }) => {
   const histFile = path.join(cacheDir, 'hist', `${row.code}.json`);
@@ -204,6 +209,8 @@ const built = await pool(universe, NAVER_CONCURRENCY, async ({ row, prevClose })
       }
     }
   }
+
+  barsOf.set(row.code, bars);
 
   let info = naverInfo[row.code];
   // v3: 주당 값(EPS·BPS·주당배당금)과 외국인 보유 비율을 더했다(v2 는 PER·PBR·배당까지).
@@ -261,9 +268,36 @@ if (tried >= 50 && failed > tried * MAX_FAIL_SHARE) throw new Error(`네이버�
 const pairs = Object.fromEntries(PAIRS.map((pair) => [pair.id, pair.name]));
 const usDate = overnightAfter(usById.spx ?? [], asOf, nowMs, holidays).usDate;
 const list = built.map(({ row }) => row).sort((a, b) => b.cap - a.cap);
-const stockList = { v: 1, generatedAt: new Date(nowMs).toISOString(), asOf, usDate, pairs, list };
+
+// "왜 움직였나": 업종별 등락과, 종목마다 시장·업종을 따라가는 정도. 실패해도 나머지는 올린다(앱은 그 카드만 숨긴다)
+let why = null;
+try {
+  const industryFile = path.join(cacheDir, 'industry.json');
+  let industry = await readJson(industryFile, null);
+  if (!industry || nowMs - industry.at > INDUSTRY_FRESH_MS) {
+    try {
+      industry = { at: nowMs, ...(await fetchIndustries()) };
+      await writeFile(industryFile, `${JSON.stringify(industry)}\n`);
+    } catch (error) {
+      if (!industry) throw error;
+      console.warn(`업종 분류를 새로 받지 못해 지난 것을 쓴다: ${error.message ?? error}`);
+    }
+  }
+  why = buildWhy(
+    list.map((row) => ({ code: row.c, cap: row.cap, group: industry.of[row.c] ?? null, bars: barsOf.get(row.c) ?? [] })),
+    industry.names,
+    asOf,
+  );
+  for (const row of list) {
+    const model = why.models.get(row.c);
+    if (model) row.w = [model.g === null ? 0 : Number(model.g), model.bm, model.bg, model.bs];
+  }
+} catch (error) {
+  console.warn(`왜 움직였나를 만들지 못했다: ${error.message ?? error}`);
+}
+const stockList = { v: 1, generatedAt: new Date(nowMs).toISOString(), asOf, usDate, pairs, ...(why ? { groups: why.groups, move: why.move } : {}), list };
 const checked = parseStockList(JSON.parse(JSON.stringify(stockList)));
-if (!checked || checked.list.length !== list.length) throw new Error('만든 stocks.json 이 형식 검사를 통과하지 못했다');
+if (!checked || checked.list.length !== list.length || (why && (!checked.groups || !checked.move))) throw new Error('만든 stocks.json 이 형식 검사를 통과하지 못했다');
 
 await mkdir(path.join(outDir, 's'), { recursive: true });
 for (const { detail } of built) {
@@ -279,6 +313,7 @@ console.log(
     `종목 ${list.length}개 · 받기 ${tried}번(실패 ${failed}) · 시간이 모자라 미룬 일봉 ${skipped}`,
     `뉴스 받기 ${newsTried}번(실패 ${newsFailed}) · 뉴스 있음 ${count((d) => d.news.length > 0)} · 외국인 비율 ${count((d) => d.fr !== null)} · 1달 등락 ${count((d) => d.rets.m1 !== null)}`,
     `차트 있음 ${count((d) => d.chart.length > 1)} · 짝 지표 ${count((d) => d.pair)} · PER ${count((d) => d.per !== null)} · PBR ${count((d) => d.pbr !== null)} · 배당 ${count((d) => d.div !== null)} · 공시 ${count((d) => d.disc.length > 0)}`,
+    why ? `왜: 업종 ${Object.keys(why.groups).length}개 · 종목 ${why.models.size}개 · 오른 ${why.move.up} 내린 ${why.move.down}` : '왜: 만들지 못함',
     dartLog.length > 0 ? `DART: ${dartLog.join(' · ')}` : 'DART: 새로 받지 않음',
   ].join('\n'),
 );
