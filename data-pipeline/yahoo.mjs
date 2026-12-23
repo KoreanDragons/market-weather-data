@@ -1,5 +1,7 @@
 // 야후 일봉을 받아 { d: 'YYYY-MM-DD'(거래소 현지 날짜), c: 종가 } 목록으로 만든다.
 // 설치할 것이 없다(Node 24 의 fetch).
+import { fillGaps, lastOfDay } from './calc.ts';
+
 const HEADERS = { 'User-Agent': 'Mozilla/5.0' };
 
 function pad(value) {
@@ -21,9 +23,26 @@ async function fetchJson(url) {
   throw lastError;
 }
 
-/** 한 종목의 일봉(기본 10년). 종가가 빈 날은 뺀다. 일봉이 minBars 개보다 적으면 실패로 친다 */
+/** 빈 날을 채울 최근 기간(일). 야후 시간봉은 한 달 치를 받는다 */
+const FILL_DAYS = 25;
+
+/**
+ * 한 종목의 일봉(기본 10년). 일봉이 minBars 개보다 적으면 실패로 친다.
+ * 최근 평일의 종가가 비어 있으면 같은 종목의 시간봉에서 그날 마지막 값으로 채운다. 비워 두면 다음 날 등락이 이틀치가 된다
+ * (2026-12-22: 코스피와 미국 지표 전부의 종가가 비어서 왔다). 시간봉에도 없는 날은 장이 서지 않은 날이다.
+ * 시간봉을 받지 못하면 틀린 등락을 내는 대신 실패로 친다.
+ */
 export async function fetchBars(symbol, range = '10y', minBars = 300) {
-  return (await fetchBarsAndGaps(symbol, range, minBars)).bars;
+  const { bars, gaps } = await fetchBarsAndGaps(symbol, range, minBars);
+  const recent = new Date(Date.now() - FILL_DAYS * 86400_000).toISOString().slice(0, 10);
+  const holes = gaps.filter((d) => d >= recent && ![0, 6].includes(new Date(`${d}T00:00:00Z`).getUTCDay()));
+  if (holes.length === 0) return bars;
+  const json = await fetchJson(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=60m`);
+  const result = json?.chart?.result?.[0];
+  if (!result?.timestamp) throw new Error(`${symbol}: ${holes.join(', ')} 종가가 비었고 시간봉도 없다`);
+  const filled = fillGaps(bars, holes, lastOfDay(result.timestamp, result.indicators?.quote?.[0]?.close ?? [], result.meta?.gmtoffset ?? 0));
+  if (filled.length > bars.length) console.log(`${symbol}: 빈 종가를 시간봉으로 채웠다(${holes.join(', ')})`);
+  return filled;
 }
 
 /** 일봉과, 야후에 날짜는 있는데 종가가 빈 날(gaps) */

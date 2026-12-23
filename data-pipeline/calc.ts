@@ -66,6 +66,22 @@ export function mergeDays(bars: readonly Bar[], trusted: readonly Bar[]): Bar[] 
   return [...byDay].map(([d, c]) => ({ d, c })).sort((a, b) => (a.d < b.d ? -1 : 1));
 }
 
+/** 시간봉(초 단위 시각과 종가) → 거래소 현지 날짜마다의 마지막 값 */
+export function lastOfDay(timestamps: readonly number[], closes: ReadonlyArray<number | null | undefined>, offsetSec: number): Map<Day, number> {
+  const out = new Map<Day, number>();
+  timestamps.forEach((seconds, i) => {
+    const close = closes[i];
+    if (typeof close === 'number' && Number.isFinite(close) && close > 0) out.set(new Date((seconds + offsetSec) * 1000).toISOString().slice(0, 10), close);
+  });
+  return out;
+}
+
+/** 일봉에서 빈 날(holes)을 다른 곳의 값으로 채운다. 값이 없는 날은 그대로 둔다(장이 서지 않은 날) */
+export function fillGaps(bars: readonly Bar[], holes: readonly Day[], values: ReadonlyMap<Day, number>): Bar[] {
+  const found = holes.filter((d) => values.has(d)).map((d) => ({ d, c: values.get(d)! }));
+  return mergeDays(found, bars);
+}
+
 /** 다음 거래일(주말과 휴장일을 건너뛴다) */
 export function nextTradingDay(day: Day, holidays: ReadonlySet<Day>): Day {
   let next = addDays(day, 1);

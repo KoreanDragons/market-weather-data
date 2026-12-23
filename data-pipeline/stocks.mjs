@@ -23,7 +23,7 @@ import { finalBars, nextTradingDay, usBarFinalMs } from './calc.ts';
 import { commonCodeOf, mergeDisclosures } from './dart-calc.ts';
 import { dartKey, fetchDisclosures } from './dart.mjs';
 import { fetchHistory, fetchIndustries, fetchIntegration, fetchListing, fetchNews } from './naver.mjs';
-import { buildStock, fundamentalsOf, historyNeed, mergeBars, newsOf, NO_FUNDAMENTALS, overnightAfter, PAIRS, prevTradingDay, STAT_YEARS } from './stocks-calc.ts';
+import { buildStock, fundamentalsOf, historyNeed, mergeBars, newsOf, NO_FUNDAMENTALS, overnightAfter, overnightAll, PAIRS, prevTradingDay, STAT_YEARS } from './stocks-calc.ts';
 import { addDays, kstDay } from '../src/lib/kst.ts';
 import { parseStockDetail, parseStockList } from '../src/lib/stocks.ts';
 import { buildWhy } from './why-calc.ts';
@@ -284,7 +284,7 @@ try {
     }
   }
   why = buildWhy(
-    list.map((row) => ({ code: row.c, cap: row.cap, group: industry.of[row.c] ?? null, bars: barsOf.get(row.c) ?? [] })),
+    list.map((row) => ({ code: row.c, cap: row.cap, ret: row.r, group: industry.of[row.c] ?? null, bars: barsOf.get(row.c) ?? [] })),
     industry.names,
     asOf,
   );
@@ -295,7 +295,7 @@ try {
 } catch (error) {
   console.warn(`왜 움직였나를 만들지 못했다: ${error.message ?? error}`);
 }
-const stockList = { v: 1, generatedAt: new Date(nowMs).toISOString(), asOf, usDate, pairs, ...(why ? { groups: why.groups, move: why.move } : {}), list };
+const stockList = { v: 1, generatedAt: new Date(nowMs).toISOString(), asOf, usDate, pairs, ...(why ? { groups: why.groups, move: why.move } : {}), us: overnightAll(usById, asOf, nowMs, holidays), list };
 const checked = parseStockList(JSON.parse(JSON.stringify(stockList)));
 if (!checked || checked.list.length !== list.length || (why && (!checked.groups || !checked.move))) throw new Error('만든 stocks.json 이 형식 검사를 통과하지 못했다');
 

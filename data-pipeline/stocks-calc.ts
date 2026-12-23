@@ -142,6 +142,25 @@ export function overnightAfter(
   return { ret, usDate: ret === null ? null : lastSession };
 }
 
+/** 모든 짝 지표의 간밤 등락: asOf 장이 열리기 전 밤(before)과 그 뒤 다음 장이 열리기 전 밤(after, 미국장이 아직이면 null) */
+export function overnightAll(
+  usById: Readonly<Record<string, readonly Bar[]>>,
+  asOf: Day,
+  nowMs: number,
+  holidays: ReadonlySet<Day>,
+): { before: Record<string, number>; after: Record<string, number> | null } {
+  const before: Record<string, number> = {};
+  const after: Record<string, number> = {};
+  const prev = prevTradingDay(asOf, holidays);
+  for (const [id, us] of Object.entries(usById)) {
+    const was = overnightRet(us, prev, asOf);
+    if (was !== null) before[id] = round(was, 4);
+    const next = overnightAfter(us, asOf, nowMs, holidays).ret;
+    if (next !== null) after[id] = round(next, 4);
+  }
+  return { before, after: Object.keys(after).length > 0 ? after : null };
+}
+
 /** 네이버 증권 값 글자를 수로. '5.51배' '3.36%' '5,913원' '+89,985' '-5,389,092' → 수, 'N/A'·'-' → null */
 export function naverNumber(text: unknown): number | null {
   if (typeof text === 'number') return Number.isFinite(text) ? text : null;

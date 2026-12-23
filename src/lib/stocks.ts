@@ -43,6 +43,11 @@ export interface StockList {
   groups: Groups | null;
   /** asOf 날의 업종별 등락과 오른·내린 종목 수. 없으면 null */
   move: MarketMove | null;
+  /**
+   * 짝 지표들의 간밤 등락. before: asOf 장이 열리기 전 밤, after: asOf 뒤 다음 장이 열리기 전 밤(아직이면 null).
+   * 12/24 에 더했다. 없으면 null
+   */
+  us: { before: Record<string, number>; after: Record<string, number> | null } | null;
   /** 시가총액 큰 순 */
   list: StockRow[];
 }
@@ -192,6 +197,13 @@ function parseRow(value: unknown, pairs: Record<string, string>): StockRow | nul
   return { c, n, m, p, r, cap, pair, pr, w: parseModel(value.w) };
 }
 
+function parseRets(value: unknown, pairs: Record<string, string>): Record<string, number> | null {
+  if (!isObject(value)) return null;
+  const out: Record<string, number> = {};
+  for (const [id, ret] of Object.entries(value)) if (pairs[id] && isRet(ret)) out[id] = ret;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 /** 받은 목록을 검사한다. 어긋난 줄은 빼고, 틀이 어긋나면 null */
 export function parseStockList(value: unknown): StockList | null {
   if (!isObject(value) || value.v !== 1 || typeof value.generatedAt !== 'string' || !isDay(value.asOf)) return null;
@@ -213,7 +225,9 @@ export function parseStockList(value: unknown): StockList | null {
   if (list.length === 0) return null;
   const groups = parseGroups(value.groups);
   const move = groups ? parseMove(value.move) : null;
-  return { v: 1, generatedAt: value.generatedAt, asOf: value.asOf, usDate: value.usDate, pairs, groups: move ? groups : null, move, list };
+  const before = isObject(value.us) ? parseRets(value.us.before, pairs) : null;
+  const us = before && isObject(value.us) ? { before, after: parseRets(value.us.after, pairs) } : null;
+  return { v: 1, generatedAt: value.generatedAt, asOf: value.asOf, usDate: value.usDate, pairs, groups: move ? groups : null, move, us, list };
 }
 
 function parseFlow(value: unknown): Flow | null {

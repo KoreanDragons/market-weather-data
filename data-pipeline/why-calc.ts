@@ -39,6 +39,8 @@ export interface WhyStock {
   /** 업종 id. 없으면 null */
   group: string | null;
   bars: readonly Bar[];
+  /** 마지막 날의 등락(네이버가 준 값). 없으면 일봉으로 잰다 */
+  ret?: number;
 }
 
 function round(value: number, digits: number): number {
@@ -104,6 +106,13 @@ export function buildWhy(stocks: readonly WhyStock[], names: Record<string, stri
         return Math.abs(ret) < 0.31 ? ret : NaN;
       }),
     );
+  }
+
+  // 마지막 날은 네이버가 준 등락을 쓴다. 일봉의 전날 값은 정규장 종가이고 등락의 기준은 20:00 종가라, 일봉으로 재면 어긋난다
+  // (2026-12-23: 자동차 업종이 실제 +1.3% 인데 +2.5% 로 나왔다)
+  for (const stock of stocks) {
+    const list = rets.get(stock.code)!;
+    if (stock.ret !== undefined && Number.isFinite(stock.ret)) list[list.length - 1] = Math.abs(stock.ret) < 0.31 ? stock.ret : NaN;
   }
 
   const { groups, members } = groupsOf(stocks, names);
