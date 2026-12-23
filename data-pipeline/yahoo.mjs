@@ -23,6 +23,11 @@ async function fetchJson(url) {
 
 /** 한 종목의 일봉(기본 10년). 종가가 빈 날은 뺀다. 일봉이 minBars 개보다 적으면 실패로 친다 */
 export async function fetchBars(symbol, range = '10y', minBars = 300) {
+  return (await fetchBarsAndGaps(symbol, range, minBars)).bars;
+}
+
+/** 일봉과, 야후에 날짜는 있는데 종가가 빈 날(gaps) */
+export async function fetchBarsAndGaps(symbol, range = '10y', minBars = 300) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
   const json = await fetchJson(url);
   const result = json?.chart?.result?.[0];
@@ -43,18 +48,22 @@ export async function fetchBars(symbol, range = '10y', minBars = 300) {
       ? lastPrice
       : null;
   const bars = [];
+  const gaps = [];
   const seen = new Set();
   for (let i = 0; i < result.timestamp.length; i += 1) {
     let close = closes[i];
     if (i === last && (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) && lastFallback !== null) close = lastFallback;
-    if (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) continue;
     const d = dayOf(result.timestamp[i]);
+    if (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) {
+      gaps.push(d);
+      continue;
+    }
     if (seen.has(d)) continue;
     seen.add(d);
     bars.push({ d, c: close });
   }
   if (bars.length < minBars) throw new Error(`${symbol}: 일봉이 ${bars.length}개뿐이다`);
-  return bars;
+  return { bars, gaps: gaps.filter((d) => !seen.has(d)) };
 }
 
 /** 예보 지표(src/lib/forecast.ts 의 INDICATORS)마다의 야후 종목 기호 */
@@ -93,7 +102,8 @@ export async function fetchSeries(items) {
     }
     return cache.get(symbol);
   };
-  const series = { kospi: await get('^KS11'), us: {}, stocks: [] };
+  const kospi = await fetchBarsAndGaps('^KS11');
+  const series = { kospi: kospi.bars, kospiGaps: kospi.gaps, us: {}, stocks: [] };
   const missing = [];
   for (const [id, symbol] of Object.entries(US_SYMBOLS)) {
     try {

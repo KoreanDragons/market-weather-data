@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 import { parseData } from '../src/lib/data.ts';
+import { mergeDays } from './calc.ts';
+import { fetchIndexCloses } from './naver.mjs';
 import { EMPTY_HISTORY, step } from './pipeline.ts';
 import { fetchSeries } from './yahoo.mjs';
 
@@ -35,6 +37,16 @@ const holidays = new Set(await readJson(path.join(here, 'holidays.json')));
 const history = await readJson(path.join(outDir, 'history.json'), EMPTY_HISTORY);
 
 const series = await fetchSeries(items);
+// 야후가 코스피 종가를 빠뜨린 날을 네이버 지수로 채운다. 두 곳 모두 값이 없는 날만 휴장으로 본다
+try {
+  series.kospi = mergeDays(series.kospi, await fetchIndexCloses('KOSPI'));
+} catch (error) {
+  // 네이버를 못 받았는데 야후에 최근 빈 날이 있으면 휴장으로 잘못 넘길 수 있어 만들지 않는다(앱은 지난 파일을 본다)
+  const recent = series.kospi.at(-10)?.d ?? '';
+  const holes = series.kospiGaps.filter((day) => day >= recent);
+  if (holes.length > 0) throw new Error(`코스피 종가가 빈 날(${holes.join(', ')})을 채우지 못했다: ${error.message ?? error}`);
+  console.warn(`네이버 코스피 지수를 받지 못해 야후 값만 쓴다: ${error.message ?? error}`);
+}
 const { history: nextHistory, today } = step({
   series,
   history,

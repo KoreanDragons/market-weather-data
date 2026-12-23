@@ -56,6 +56,16 @@ export function finalBars(bars: readonly Bar[], nowMs: number, finalMs: (day: Da
   return bars.filter((bar) => finalMs(bar.d) <= nowMs);
 }
 
+/**
+ * 두 곳에서 받은 일봉을 합친다. 같은 날이면 trusted 의 값을 쓴다.
+ * 야후 ^KS11 이 장이 선 날의 종가를 비워서 줄 때가 있다(2026-12-22). 그날을 휴장으로 넘기면 채점이 틀리고 다음 날 등락도 이틀치가 된다.
+ */
+export function mergeDays(bars: readonly Bar[], trusted: readonly Bar[]): Bar[] {
+  const byDay = new Map<Day, number>(bars.map((bar) => [bar.d, bar.c]));
+  for (const bar of trusted) byDay.set(bar.d, bar.c);
+  return [...byDay].map(([d, c]) => ({ d, c })).sort((a, b) => (a.d < b.d ? -1 : 1));
+}
+
 /** 다음 거래일(주말과 휴장일을 건너뛴다) */
 export function nextTradingDay(day: Day, holidays: ReadonlySet<Day>): Day {
   let next = addDays(day, 1);

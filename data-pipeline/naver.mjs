@@ -45,6 +45,16 @@ export async function fetchListing(category, market) {
   return rows;
 }
 
+/** 지수의 최근 일봉 종가(최근 60거래일), 오래된 것부터 */
+export async function fetchIndexCloses(code = 'KOSPI') {
+  const rows = await fetchJson(`https://m.stock.naver.com/api/index/${code}/price?page=1&pageSize=60`);
+  const bars = (Array.isArray(rows) ? rows : [])
+    .map((row) => ({ d: String(row?.localTradedAt ?? '').slice(0, 10), c: naverNumber(row?.closePrice) }))
+    .filter((bar) => /^\d{4}-\d{2}-\d{2}$/.test(bar.d) && bar.c !== null && bar.c > 0);
+  if (bars.length < 20) throw new Error(`${code}: 지수 일봉이 ${bars.length}개뿐이다`);
+  return bars.sort((a, b) => (a.d < b.d ? -1 : 1));
+}
+
 /** 종목 통합 정보 */
 export function fetchIntegration(code) {
   return fetchJson(`https://m.stock.naver.com/api/stock/${code}/integration`);

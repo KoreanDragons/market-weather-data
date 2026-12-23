@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { backtestKospi, canForecast, closeAsOf, finalBars, krBarFinalMs, nextTradingDay, overnightRet, pairStats, resultOn, usBarFinalMs } from '../data-pipeline/calc.ts';
+import { backtestKospi, canForecast, closeAsOf, finalBars, krBarFinalMs, mergeDays, nextTradingDay, overnightRet, pairStats, resultOn, usBarFinalMs } from '../data-pipeline/calc.ts';
 import type { Bar, UsSeries } from '../data-pipeline/calc.ts';
 import { EMPTY_HISTORY, step } from '../data-pipeline/pipeline.ts';
 import type { Series } from '../data-pipeline/pipeline.ts';
@@ -241,4 +241,16 @@ test('데이터 만들기: 예보 없이 지나간 휴장일도 건너뛰고, �
   assert.deepEqual(fixed.history.voids, []);
   assert.equal(fixed.today.results.at(-1)?.date, last);
   assert.equal(fixed.today.results.at(-1)?.void, false);
+});
+
+test('일봉 합치기: 빠진 날을 채우고, 겹치는 날은 믿는 쪽 값을 쓴다', () => {
+  // 야후가 2026-12-22 코스피 종가를 비워서 준 실제 경우
+  const yahoo = bars([['2026-12-21', 5290.33984375], ['2026-12-23', 5223.43994140625]]);
+  const naver = bars([['2026-12-21', 5290.34], ['2026-12-22', 5173.41], ['2026-12-23', 5223.44]]);
+  const merged = mergeDays(yahoo, naver);
+  assert.deepEqual(merged, naver);
+  assert.ok(Math.abs(resultOn(merged, '2026-12-22')!.ret - -0.0221) < 1e-4);
+  assert.equal(resultOn(merged, '2026-12-23')!.dir, 'up');
+  // 네이버에 없는 오래된 날은 그대로 둔다
+  assert.equal(mergeDays(bars([['2020-01-02', 2175]]), naver).length, 4);
 });
